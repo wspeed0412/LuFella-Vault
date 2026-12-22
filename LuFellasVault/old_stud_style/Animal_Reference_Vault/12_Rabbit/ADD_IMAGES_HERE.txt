@@ -1,0 +1,1 @@
+Place downloaded animal reference photographs in this folder.

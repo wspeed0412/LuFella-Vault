@@ -1,0 +1,22 @@
+{
+  "_note": "Measured from the 4 reference screenshots (fox, dragon, sheep, chicken). Fractions are of figure height. Stud spacing and jitter are approximate (FFT / high-pass on subject pixels; masks leaked some sky/ground).",
+  "stud_spacing": 0.03, "stud_spacing_range": [0.022, 0.033],
+  "facet_jitter_default": 0.06, "facet_jitter": [0.05, 0.07],
+  "soft_angle_deg": [5, 28], "soften_k": 0.6, "soften_k_shards": 0.15,
+  "stud_texture": "textures/studs.png", "stud_every": 1,
+  "proportions": "chunky: big head (about 1/3 of height), short thick body, legs slimmer than body and darker toward the paws, big glossy eye",
+  "palettes_measured": {
+    "fox":     {"body": "#da98e9", "belly_chest": "#dee6ed", "note": "legs/paws darker purple, tail tip white, wings cyan with gold veins (estimated #a8eef0 / #e8c76a)"},
+    "dragon":  {"body": "#262ea6", "mid": "#5b58e8", "belly": "#dae3ed", "note": "gold wing bones/horns/spines (estimated #e8c76a), cyan crystal spines (estimated #8fe3f0), dark smoke aura"},
+    "sheep":   {"wool": "#e7e9e8", "face_legs": "#523121", "dark": "#271b19", "note": "pink inner ear (estimated #f0a8b0), amber eye (estimated #f2a900)"},
+    "chicken": {"body": "#e6eaec", "chest_back": "#fdd564", "note": "red comb/wattle (estimated #d8362f), orange beak and feet (estimated #f0a030), black bead eyes"}
+  },
+  "rules": [
+    "Countershade: light belly/chest, darker back and limbs; paws/hooves darkest.",
+    "Colour edges are RAGGED (sawtooth) where fur meets fur, never a clean line.",
+    "Fur is shards: spiky tufts on chest, hem, cheeks, tail tip; lean them down/back.",
+    "Every facet has its own slight value shift (gem look); studs are sparse and even.",
+    "Eye = big glossy iris with hard dark pupil and white highlight (bead eye on birds).",
+    "Wings/fins = translucent membrane + coloured bones; sparkles and aura are separate emissive bits."
+  ]
+}

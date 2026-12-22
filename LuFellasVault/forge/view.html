@@ -1,0 +1,12 @@
+<!DOCTYPE html><style>body{margin:0}</style><script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+window.go=async(o)=>{const S=o.size,r=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});r.setPixelRatio(o.dpr||1);r.setSize(S*o.shots.length,o.h||S);r.setScissorTest(true);
+r.toneMapping=THREE.NoToneMapping;document.body.innerHTML='';document.body.appendChild(r.domElement);const sc=new THREE.Scene();sc.background=new THREE.Color(o.bg||'#fbfaff');
+sc.add(new THREE.HemisphereLight(0xffffff,0xb9a8ee,o.hemi??2.35));const k=new THREE.DirectionalLight(0xffffff,o.key??1.35);sc.add(k,k.target);
+const g=await new GLTFLoader().loadAsync(o.model);sc.add(g.scene);let msh;g.scene.traverse(m=>{if(m.isMesh){msh=m;m.frustumCulled=false;if(m.material.map)m.material.map.anisotropy=8;if(o.mode=='wire'){const w=m.clone();w.material=new THREE.MeshBasicMaterial({wireframe:true,color:0x20104a,transparent:true,opacity:.45});m.parent.add(w)}
+ if(o.mode=='clay')m.material=new THREE.MeshStandardMaterial({color:0xcfc8ea,roughness:.8});if(o.mode=='flat')m.material=new THREE.MeshBasicMaterial({map:m.material.map})}});
+const mix=new THREE.AnimationMixer(g.scene);o.shots.forEach((s,i)=>{if(s.clip){mix.stopAllAction();const c=g.animations.find(a=>a.name==s.clip);const a=mix.clipAction(c);a.setLoop(THREE.LoopOnce);a.clampWhenFinished=true;a.play();mix.setTime((s.f||0)*c.duration*.9999)}
+ const H=o.h||S,cam=new THREE.PerspectiveCamera(16,S/H,.1,100),y=(s.yaw||0)*Math.PI/180,p=(s.pitch||4)*Math.PI/180,t=new THREE.Vector3(...(s.at||[0,1.65,-.1])),d=(s.zoom?1/s.zoom:1)*13.8;
+ cam.position.set(t.x+d*Math.sin(y)*Math.cos(p),t.y+d*Math.sin(p),t.z+d*Math.cos(y)*Math.cos(p));cam.lookAt(t);
+ const l=y-.6;k.position.set(5*Math.sin(l),6,5*Math.cos(l));r.setViewport(i*S,0,S,H);r.setScissor(i*S,0,S,H);r.render(sc,cam)})};document.title='ready'</script>

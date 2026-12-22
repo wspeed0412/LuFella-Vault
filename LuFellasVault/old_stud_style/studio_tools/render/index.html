@@ -1,0 +1,23 @@
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script></head>
+<body><script type="module">
+import * as THREE from 'three'; import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const q=new URLSearchParams(location.search), S=+q.get('s')||2048, yaw=+(q.get('yaw')??-38), pitch=+(q.get('pitch')??10);
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true}); r.setPixelRatio(1); r.setSize(S,S);
+r.setClearColor(0,0); r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.NoToneMapping; document.body.appendChild(r.domElement);
+const sc=new THREE.Scene();
+sc.add(new THREE.HemisphereLight(0xffffff,0x7a6a80,1.7));
+const k=new THREE.DirectionalLight(0xfff6ee,2.3); k.position.set(-2,4,5); sc.add(k);
+const f=new THREE.DirectionalLight(0xdfe8ff,.55); f.position.set(4,2,2); sc.add(f);
+const rim=new THREE.DirectionalLight(0xffffff,.7); rim.position.set(1,3,-5); sc.add(rim);
+new GLTFLoader().load(q.get('m')||'model.glb',g=>{
+  const m=g.scene; sc.add(m); m.updateMatrixWorld(true);
+  m.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; const mats=Array.isArray(o.material)?o.material:[o.material];
+    mats.forEach((x,i)=>{ if(x.map){x.map.anisotropy=16; x.roughness=Math.max(x.roughness,.85); x.metalness=0;} else { const nb=new THREE.MeshBasicMaterial({vertexColors:true}); if(Array.isArray(o.material)) o.material[i]=nb; else o.material=nb; } }); } });
+  const b=new THREE.Box3().setFromObject(m), c=b.getCenter(new THREE.Vector3()), sz=b.getSize(new THREE.Vector3());
+  const R=sz.length()*.5, fov=24, cam=new THREE.PerspectiveCamera(fov,1,.1,100);
+  const d=R/Math.sin(THREE.MathUtils.degToRad(fov/2))*0.93, a=THREE.MathUtils.degToRad(yaw), p=THREE.MathUtils.degToRad(pitch);
+  cam.position.set(c.x+d*Math.sin(a)*Math.cos(p), c.y+d*Math.sin(p), c.z+d*Math.cos(a)*Math.cos(p)); cam.lookAt(c);
+  r.render(sc,cam); document.title='done';
+},undefined,e=>{document.title='err '+e});
+</script></body></html>

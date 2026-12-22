@@ -1,0 +1,7 @@
+# Rigging + animation (read only at the rig step)
+Tools: `pip install --break-system-packages pygltflib numpy`. Start from the GLB written by `studio_tools/glbio.write_glb` (one mesh, one primitive per material: studs/eye/wing/glow). Add ONE skin; skin every primitive.
+- Bones: `Root`, `Body`, `Head`, limbs, wings/fins, tail; real hierarchy, identity rest rotations, inverse bind matrices from joint positions. Long flexible parts: 4-5 bone chain, last 1-2 cover the tip.
+- Weights from position: project vertex on limb axis -> 0..1 -> blend neighbouring bones; blend limb base into parent. Rigid parts (eyes, gems, horns, stars) -> one bone. Max 4 influences, sum 1. Shards take the weights of the nearest body vertex.
+- Clips, 30 fps, LINEAR, first == last key for loops: **Idle** (breathing, small ear/tail/wing motion, tip curl), **Move** (walk/crawl/swim/hover, tips curl on lift), **Grow** (plays once: squash, surge, overshoot, settle to rest; scale on Root), **Fly** (only if winged/floating). Adapt to anatomy; do not reuse one rig for every creature.
+- Verify: `python studio_tools/validate_glb.py pet.glb --budget N --clips Idle,Move,Grow` (weights, loops, tris, texture). Skin each clip in code once to check nothing sinks below ground and no edge stretches far past rest length; fix weights of the worst edge.
+- Blender route (optional): `references/blender.md` section 3B (`add-armature`, animation helpers, `export-glb`), then `blender_support/check_export.py` and the same `validate_glb.py` command above.

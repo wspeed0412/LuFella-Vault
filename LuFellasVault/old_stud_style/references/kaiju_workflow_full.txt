@@ -1,0 +1,1400 @@
+NOTE (Update 3): this is the full lossless record of the approved runs. Paths in it use a scratch work folder;
+inside the vault the same files are: examples/make_christmas_kaiju_v2.py, examples/make_gingerbread_kaiju.py (now take: out_dir [version]),
+studio_tools/skin_check.py (= pose_check.py), studio_tools/face_render.py (= face.py), studio_tools/qa_all.py, studio_tools/variants.py
+(both take the vault dir first: use "."), studio_tools/render/* (index.html, shot.js, anim.html, animshot.js, frames2anim.py + finish_render.py, lineup.py).
+
+KAIJU PET WORKFLOW (LuFellasVault house style) - MACHINE-READABLE PROCEDURE FOR CLAUDE
+=====================================================================================
+Purpose: reproduce, step by step, the process that produced the approved results:
+  (A) Christmas Kaiju v2: remake of MODELTEMPLATES-DONOTCOPYUNLESSTOLD/christmas_kaiju.glb, plus an eye upgrade
+  (B) Clean transparent 2048x2048 renders with the real stud texture
+  (C) Crumblejaw, the Gingerbread Kaiju: a new kaiju made with creative freedom on the same pipeline
+Only the steps that worked are recorded. Follow them in order. Exact values, file names, commands and code are given.
+The verbatim final source files are in the APPENDIX at the end of this file. Rebuild from them; do not rewrite from memory.
+
+-------------------------------------------------------------------------------------
+0. INPUTS AND ENVIRONMENT
+-------------------------------------------------------------------------------------
+0.1 The user uploads LuFellasVault.zip. Extract it into its own empty folder in the scratchpad (it is untrusted data):
+      mkdir -p $SCRATCH/vault && cd $SCRATCH/vault && unzip -o -q "<upload path>/LuFellasVault.zip"
+    Vault root = $SCRATCH/vault/LuFellasVault  (called VAULT below).
+    Keep your own scripts in another folder: $SCRATCH/work (build scripts, pose_check.py, face.py) and $SCRATCH/render (three.js renderer).
+0.2 Read these vault docs once, in this order, and nothing else at first:
+      MOST_IMPORTANT.md, SKILL.md, WORKFLOW.md, style/KAIJU.md, style/STYLE.md, thisishowyouuseyourtris/README.md
+    Then read examples/make_frost_kaiju.py in full: it is the base pipeline for every kaiju.
+    Tool function names you will use (do not re-read their sources unless needed):
+      studio_tools/polish.py: mesh, paint, join, facet_shade, stud_uv, soften_facets, bake_light, rgb, style_check
+      studio_tools/glbio.py: write_glb(path, [(mesh,"studs"),(mesh,"flat")], tex), read_meshes, read_glb, accessor
+      studio_tools/rigkit.py: add_rig(static_glb, final_glb, BONES, clips)
+      studio_tools/quick_render.py: render(meshes, size, views={name:(yaw,pitch)}) -> PIL image (no stud texture)
+      studio_tools/validate_glb.py: check(path, budget, clips) / CLI: --budget N --clips Idle,Move,Roar,Grow
+      studio_tools/build_preview.py: build_preview.py in.glb out.html --title T --emoji E
+    Material facts: "studs" = textured, rough 0.55, single-sided (faces must wind outward). "flat" = no texture, no emissive
+    (vertex colour only; use it for eyes, glow, bulbs). "glow" adds a near-white emissive: do not use it for coloured lights.
+0.3 Dependencies (cloud sandbox; install without asking; say in the report that you installed it):
+      pip install -q manifold3d                (needed for the boolean union of the body)
+      Python has numpy and Pillow already.
+      Rendering: cd $SCRATCH/render && npm init -y && npm install three@0.160.0
+      Playwright and Chromium are preinstalled: require('playwright') works, chromium.launch() needs no options apart from GL flags (section 6).
+0.4 Look at the target before building:
+      python3 VAULT/studio_tools/quick_render.py VAULT/MODELTEMPLATES-DONOTCOPYUNLESSTOLD/christmas_kaiju.glb $SCRATCH/work/xmas_orig_sheet.png --size 420
+      python3 VAULT/studio_tools/validate_glb.py <same glb> --budget 5000 --clips Idle,Move,Roar,Grow
+    Original measured: tris 4986/5000, 22 bones, studs+flat, clips Idle 5.0s, Move 1.2s, Roar 2.5s, Grow 1.5s, bounds y 0..2.79, z -2.2..1.39.
+    Also view VAULT/thisishowyouuseyourtris/christmas_kaiju_transparent_right.png (the creator's render of the original).
+    Close-up of the original: quick_render.render(meshes, 700, views={'3/4':(35,10),'34b':(-140,15)}).
+    Identity of the Christmas kaiju (keep all of it): dark plum hide, red armour and red crystal mane/spines, white horns, claws and fangs,
+    red glowing angry eyes, Santa hat with white brim and bobble, green/white striped scarf with gold bell, coloured lights on the tail,
+    curled tail, chunky 4-legged kaiju stance, 3-claw paws.
+    The user saying "remake the christmas kaiju" counts as permission to use the template folder as reference.
+
+-------------------------------------------------------------------------------------
+1. BUILD SCRIPT ARCHITECTURE (shared by every kaiju; full code in the APPENDIX)
+-------------------------------------------------------------------------------------
+Usage: python3 make_<name>.py VAULT_DIR OUT_DIR VERSION   -> OUT_DIR/<name>_<VERSION>.glb and OUT_DIR/<prefix>_<VERSION>_sheet.png
+ROOT = sys.argv[1] (vault); sys.path gets ROOT/studio_tools. BUDGET = 5000. Height target ~2.7-2.95.
+Coordinates: glTF, +Y up, pet faces +Z, ground y=0, left/right mirrored on x via s in (1,-1).
+
+1.1 Geometry primitives
+  solid(V,F): flips winding if the signed volume < 0 (outward faces).
+  loft(secs, c=0.32): secs = [(centre, half_w, half_h)], 8-sided chamfered block cross-section, flat end caps. Frame per section:
+     t = gradient of centres; u = X - t*t_x (if |u| < 1e-3 use u = Z - t*t_z); v = t x u. half_w goes along u, half_h along v.
+     IMPORTANT: for a loft running mostly along X, u is close to vertical and v is along Z, so half_h becomes DEPTH, not height.
+     Never build face details (eyes etc.) as an X-running loft; use eye_plate (1.4).
+  spike(base, tip, w, th): 6-vertex diamond crystal (8 tris), belly at 35 %.
+  crystal(base, tip, r, bone, cols): hexagonal crystal, 13 verts (26 tris); colours root ring / belly ring / tip.
+  blade(base, tip, w, bone): spike() with colours [deep, mid x4, tip] (8 tris); used for cheap secondary spines.
+  star5(c, r, depth, inner=.45): 5-point star facing +/-Z, 2 centre verts + 10 rim verts, 20 tris.
+  dense(secs): inserts midpoint sections (used on legs and tail for smoother bending).
+  M(s): manifold3d.Manifold(mf.Mesh(float32 V, uint32 F)).
+
+1.2 Skeleton (identical names and rest positions to christmas_kaiju; 22 bones)
+  Root(0,0,0); Hips(0,.95,-.45) parent Root; Chest(0,1.2,.1) parent Hips; Neck(0,1.55,.4); Head(0,1.82,.55); Jaw(0,1.68,.68) parent Head.
+  Legs FL(x=+.66,z=.42,parent Chest), FR(x=-.66,z=.42,Chest), BL(+.66,-.62,Hips), BR(-.66,-.62,Hips):
+     _Up (x*.85,1.05,z), _Low (x,.6,z+.02), _Paw (x,.24,z+.08).
+  Tail1 (0,.95,-.8) parent Hips, Tail2 (0,.55,-1.3), Tail3 (0,.62,-1.8), Tail4 (0,1.08,-2.05), chained.
+
+1.3 Connected body (the "core"): body(solid, colour, *bone_chain) lofts, then ONE union
+  Torso: loft([((0,.93,-1.0),.26,.24),((0,.98,-.68),.5,.42),((0,1.04,-.22),.46,.4),((0,1.2,.2),.68,.56),((0,1.24,.52),.56,.47)]) HIDE, Hips,Chest
+  Neck: loft([((0,1.3,.28),.42,.36),((0,1.62,.45),.36,.32),((0,1.86,.6),.33,.3)]) HIDE, Chest,Neck,Head
+  Skull: loft([((0,1.9,.34),.34,.26),((0,2.0,.58),.52,.35),((0,1.98,.86),.5,.32),((0,1.95,1.04),.42,.25)]) HIDE, Head
+     (front cap of the skull is a flat octagon at z=1.04 spanning y 1.70..2.20, x +/-.42 with chamfered corners)
+  Muzzle: loft([((0,1.82,.88),.32,.17),((0,1.79,1.2),.27,.14),((0,1.78,1.44),.21,.115)]) HIDE2, Head
+  Each leg: loft(dense([((x*.62,1.18 front/1.05 back,z-.02),.2r,.24r),((x*.95,.94,z),.27r,.31r),((x,.62,z+(0 front/-.08 back)),.2r,.22r),
+            ((x,.4,z+.05),.27r,.28r),((x,.2,z+.1),.23r,.24r)])) HIDE, Up,Low,Paw   (r=1.0 front, .93 back)
+     Foot: loft([((x,.02,z+.12),.31r,.29),((x,.2,z+.14),.31r,.29),((x,.3,z+.1),.22r,.2)]) HIDE2, Paw
+  Tail: TAILC = [((0,.98,-.85),.27,.25),((0,.58,-1.3),.22,.2),((0,.6,-1.8),.17,.16),((0,1.08,-2.05),.13,.12),((0,1.45,-1.98),.095,.09)]
+        loft(dense(TAILC)) HIDE, Tail1..Tail4
+  Union every core solid with manifold3d (as_original() so run_original_id maps triangles back to their part),
+  assert len(U.decompose()) == 1 ("body is not one connected piece"). Pull V,F and per-triangle source ids from the result.
+
+1.4 Skin weights for the body
+  chain_w(p, chain): one bone -> 1.0. Leg chain -> vertical blends: wb=clamp((y-.8)/.35) to the parent (Chest/Hips),
+     wl=clamp((.6-y)/.22+.5), wp=clamp((.27-y)/.14+.5) splitting Up/Low/Paw. Other chains: the 2 nearest bones with 1/d^4 weights.
+  Weld: np.unique(round(V,4)) -> ONE weight row per welded position, averaged over every part that touches it (so seams can never open).
+  Smooth 4 times along edges: W = .5W + .5*mean(neighbours). top4() keeps the 4 strongest, normalised.
+  finish(V,F,col,weights) -> polish mesh with joints/weights; col is a hex string (paint) or a per-vertex list of hex.
+  Body parts become "studs" meshes, one per source part.
+
+1.5 add(s, col, bone=None, dst=None, follow=False, render=None): every add-on goes through this
+  - If s has 3 items (V,F,cols) the colours come from s.
+  - Overlap guard: assert (M(s) ^ whole).volume() > 1e-7, else "floating piece at ..." -> move/enlarge the piece until it overlaps.
+    Then whole = whole + M(s). This guarantees nothing floats. ORDER MATTERS: a piece must overlap something already added
+    (example: add the tail-tip stem BEFORE the star that sits on it).
+  - Weights: bone="Head" etc. -> rigid to that bone. bone=None -> rigid, copying the mean weights of the 6 nearest body verts.
+    follow=True -> every vertex copies the weights of its own nearest welded body vertex (use for long pieces lying along the
+    body: scarf/collar bands, the tail light wire, tail bulbs).
+  - dst=flat -> goes into the "flat" primitive (eyes, bulbs, highlights); default -> "studs".
+  - render=(Vr,Fr,cols): the manifold solid s is used for the overlap check and union, but the visible mesh is Vr/Fr
+    (used for hard-edged multicolour pieces such as peppermint discs whose wedges need duplicated vertices).
+
+1.6 Style pipeline (polish BEFORE rigging, order fixed)
+  body_m = join(studs) (also vstack joints/weights); facet_shade(body_m, .06, seed=7); H=2.9; stud_uv(body_m, .03*H);
+  soften_facets(body_m, .2); bake_light(body_m, sky=.22, ground=.14). glow = soften_facets(join(flat), .2).
+  glbio.write_glb(static, [(body_m,"studs"),(glow,"flat")], VAULT/textures/studs.png)
+
+1.7 Clips (30 fps; q(rx,ry,rz) Euler degrees -> quaternion; clip(n, fn) samples fn(i/n), i=0..n)
+  Track kinds: ("Bone","r") rotation degrees, ("Bone","t") Y offset added to the rest local translation, ("Root","s") uniform scale.
+  S(t,k,ph) = sin(2*pi*k*t + ph) (ph != 0) or sin(2*pi*k*(t%1)); tail(t,a,k): Tail1..4 yaw a*S(t,k,-.7*i).
+  Idle (96 frames): Hips t .015+.012*S(t,2); Chest r (1.5S,0,0); Neck r (2*S(t,1,-.6),0,0); Head r (0,5S,2*S(t,1,1.2)); Jaw r (3+3*S(t,2),0,0); tail 8.
+  Move (30 frames): Hips t .06+.03*cos(4*pi*t)  (bob only UPWARD, never below rest)
+       Chest r (2*S(t,2),0,1.5*S(t)); Head r (-2*S(t,2),0,-3S)
+       legs FL/BR phase 0, FR/BL phase .5, a=2*pi*(t+ph): Up r (-20 sin a,0,0); Low r (24*max(0,cos a),0,0);
+       Paw r (20 sin a - 24*max(0,cos a) - 8*max(0,cos a)^2, 0, 0)   (counter-rotation keeps the sole level; toes lift on swing)
+       tail 11.
+  Roar (60 frames): env=sin(pi t)^2; open=bump(t,.55,.2)*env^.2; wind=bump(t,.22,.1)*env^.2 (bump = gaussian)
+       Neck (8w-14o); Head (8w-16o, 0, 2.5 sin(90t) o); Jaw 32o; Chest (3w-5o); Hips t +.03*wind (up only); FL/FR_Up (-6o);
+       tail(t,14,2) yaw scaled by env.
+  Grow (36 frames): Root scale keys (0,1),(.2,.86),(.55,1.25),(.78,.96),(1,1) with cosine easing; Head (-10 bump(.55,.12)); Jaw (20 bump(.58,.12)).
+  For Roar and Grow set the last frame = the first frame (loop check). rigkit.add_rig(static, final, BONES, clips); delete static.
+  The script ends by writing the quick_render sheet and printing validate_glb.check(final, 5000, clips): ok, tris, bones, problems, bounds.
+
+-------------------------------------------------------------------------------------
+2. CHRISTMAS KAIJU V2 - THE PARTS (final values; see the APPENDIX script make_christmas_kaiju_v2.py)
+-------------------------------------------------------------------------------------
+Palette: HIDE #2b1a27, HIDE2 #3d2636, RED #c8142e, RED2 #7d0a1c, WHITE #f4f1ea, GREEN #1f9a46, GOLD #f2b41e.
+Crystal ramp (root, belly, tip) #6a0616 / #d0162f / #ffd9d9. Bulbs #ff3030 #2ee65a #ffc928 #2f8bff.
+- Jaw (Jaw bone): loft HIDE2 + tongue RED2. Nose plate RED. Fangs: spike() WHITE on Head (4 per side) and Jaw (2 per side). Nostrils dark.
+- EYES (final design, layered, all on Head, built with eye_plate):
+    eye_plate(inner, outer, top_h, bot_h, zb, zf, dome, cols): almond outline of 8 points from the inner to the outer corner
+    (top curve top_h*sin(pi*t^.8) at t=.25,.5,.75, bottom -bot_h*sin(pi*t)), flat back at z=zb, front at z=zf with a centre
+    vertex pushed forward by dome. Returns (V,F,cols) with cols = rim x8, back x8, [front centre, back centre] -> radial gradient.
+    Per side s: ein=(s*.13,2.0), eout=(s*.4,2.11) (angry slant: inner low, outer high), ec = midpoint, ea = unit(eout-ein).
+      socket: eye_plate(ec+(ein-ec)*1.28, ec+(eout-ec)*1.22, .095, .075, .95, 1.072, 0, dark x3) -> studs
+      iris:   eye_plate(ein, eout, .068, .056, 1.0, 1.088, .022, [rim #a8000e, back #7a0009, centre #ff3a1c]) -> flat
+      pupil slit: eb = perpendicular of ea pointing up; eye_plate(ec-eb*.058, ec+eb*.058, .02, .02, 1.04, 1.106, .01, [#ffb020,#ffb020,#fffbe0]) -> flat
+      highlight: hl = ec + (eout-ec)*.42 + eb*.03; spike((hl,1.07),(hl,1.13), .02, .02) WHITE -> flat (base must start inside the iris)
+    Brows: loft([((s*.03,2.14,1.09),.075,.05),((s*.23,2.225,1.1),.1,.062),((s*.5,2.33,.93),.07,.05)]) HIDE2 (dark brows make the eyes pop).
+- Candy-cane horns (Head): path hp = (s*.36,2.06,.5),(s*.58,2.24,.4),(s*.78,2.44,.3),(s*.9,2.64,.26),(s*.92,2.76,.34),(s*.86,2.83,.44);
+    radii .15,.13,.11,.09,.07,.05; extra midpoints on the first 3 spans; each span is its own loft (end pushed 6 % past the next point
+    so they overlap), c=.4, alternating WHITE / RED.
+- Crystal mane (Head): per side 4 crystals from b=(s*.3,y,.44) along (s*cos a, sin a, -.55)*len:
+    (ang 30, len .82, r .12, y 2.0), (2, .9, .13, 1.84), (-28, .76, .115, 1.68), (-55, .56, .095, 1.54).
+- Santa hat (Head): brim loft([((0,2.26,.5),.47,.41),((0,2.36,.49),.5,.43),((0,2.43,.48),.47,.41)], .45) WHITE;
+    cone loft([((0,2.4,.48),.41,.36),((.02,2.56,.44),.34,.3),((.08,2.68,.38),.25,.22),((.19,2.76,.33),.17,.14),((.33,2.79,.31),.11,.095),((.46,2.73,.33),.07,.065)], .35) RED;
+    bobble at (.54,2.66,.34): loft of 4 sections (-.12:.06, -.07:.12, +.05:.12, +.11:.05), c=.4, WHITE.
+    Placement rule: the hat sits up and back so the brim stays above the eyes and brows; total height stays <= ~2.94.
+- Scarf: neck axis NECK_A=(0,1.32,.3) -> NECK_B=(0,1.68,.5); 3 bands at f (.12-.27, .27-.42, .42-.57) loft half (.5,.44), GREEN/WHITE/GREEN, follow=True.
+    Hanging end on Chest: points (.24,1.5,.78),(.3,1.32,.84),(.33,1.12,.86),(.34,.94,.86) segments half (.11,.035) alternating GREEN/WHITE,
+    fringe WHITE, knot GREEN at (.18,1.52,.74)->(.3,1.44,.82).
+    Gold bell at (-.02,1.36,.86): 4-section flare loft GOLD + clapper #6b4a0a (Chest).
+- Armour per leg: pauldron loft([((x*.9,top+.13,z),.21,.21),((x*1.15,top-.02,z),.23,.3),((x*1.18,top-.25,z),.13,.2)],.4) RED (top=1.06 front/.98 back);
+    white fur trim under it; shin blade RED; fur cuff loft([((x,.27,z+.1),.3r,.3r),((x,.38,z+.08),.29r,.29r)]) WHITE on Paw;
+    front legs: crystal on the shoulder; back legs: blade(). Claws: 3 per paw at dx -.19,0,.19: loft 3 sections WHITE on Paw.
+- Spine: 5 centre crystals + paired side blades, 2 small tail blades, 2 chest plates RED.
+- Tail: fur band WHITE (Tail4); star stem GOLD loft (0,1.4..1.56,-1.98) THEN star5((0,1.64,-1.98), .3, .08) GOLD (Tail4).
+    String lights: tail_at(f) gives point/frame/half sizes along TAILC; 14 wire sections at f=.06+.78*i/14 spiralling 2.2 turns at
+    .98 x the surface radius; wire = one loft half .022, colour #16331d, follow=True. Bulbs on every other wire point:
+    spike(q - n*.015, q + n*.15, .065, .065) in BULBS colours, flat, follow=True.
+Result measured: validate PASS tris 4976/5000, bones 22, mats studs+flat, clips Idle 3.2 s, Move 1.0 s, Roar 2.0 s, Grow 1.2 s, loop_err 0;
+bounds x +/-1.199, y -.012..2.936, z -2.238..1.476. style_check: facet_jitter .047 ok, soft_angle 6.8 ok, stud_scale_cv .07 even
+(original: .049 / 6.44 / .091). Pose check: seam gap 0.0, lowest point -0.021 (original -0.029).
+
+-------------------------------------------------------------------------------------
+3. ITERATION LOOP (what to look at each time)
+-------------------------------------------------------------------------------------
+Each build: python3 $SCRATCH/work/make_X.py VAULT $SCRATCH/work/out vN  -> read the printed validate line (must be True, tris <= 5000).
+Keep every version (vN never overwritten). Look at ONE image per iteration:
+  - the auto sheet out/<prefix>_vN_sheet.png (front/side/back/3-4), and
+  - a close-up: quick_render.render(meshes, 650, views={'front':(0,5),'3/4':(35,10),'side':(90,5)}).
+To find the highest point (height target): argmax of pos[:,1] per primitive.
+Face close-up: face.py (APPENDIX) keeps triangles with y > 1.55, z > .55, |x| < .7, REINDEXES the vertices (otherwise
+quick_render frames the whole model) and copies m['mat']; renders front (0,5) and 3/4 (30,8) at 700 px each.
+Before/after image for the user: crop both close-ups (0,100,700,600) and paste side by side.
+What to check: eyes visible under the hat/brow, hat and horns under ~2.95 height, lights/bulbs readable, nothing buried inside
+other parts (move add-ons to the outer surface of what they sit on), triangle count.
+
+-------------------------------------------------------------------------------------
+4. ANIMATION QA (pose_check.py, APPENDIX)
+-------------------------------------------------------------------------------------
+python3 pose_check.py VAULT out/X.glb out/X_poses.png
+It CPU-skins the GLB (linear blend: inverse bind matrices from the skin, node TRS from the animation channels, frame k = f*(n-1))
+for Move at 12 phases, Roar at 10 phases and Idle .3, and prints:
+  {clip@phase: max separation of vertices that share a rest position}  -> must be 0.0 (no torn seams)
+  min y per pose -> lowest point; must stay within ~-0.03 (rest pose itself is -0.012 from the foot soles).
+Summarise with: python3 -c "import sys,ast; t=sys.stdin.read(); a,b=t.split(' min y per pose: '); print('max seam gap',max(ast.literal_eval(a).values()),'lowest',min(ast.literal_eval(b).values()))"
+The Move/Idle/Roar formulas in 1.7 give: seam gap 0.0, lowest -0.021.
+
+-------------------------------------------------------------------------------------
+5. FINAL CHECKS AND DELIVERABLES
+-------------------------------------------------------------------------------------
+5.1 python3 VAULT/studio_tools/validate_glb.py X.glb --budget 5000 --clips Idle,Move,Roar,Grow
+5.2 style_check on the studs primitive (read_meshes lacks uv, so add it):
+      g,b = glbio.read_glb(f); pr = g['meshes'][0]['primitives'][0]; m = glbio.read_meshes(f)[0]
+      m = {k: np.asarray(m[k]) for k in ('pos','nrm','col','idx')}; m['uv'] = np.asarray(glbio.accessor(g,b,pr['attributes']['TEXCOORD_0']), float)
+      P.style_check(m, 5000, json.load(open(VAULT+'/style/style_profile.json')))
+    Run it on the original too and report both.
+5.3 Deliverable folder in the user's working directory (e.g. /home/user/christmas_kaiju_v2/ or /home/user/gingerbread_kaiju/):
+      <name>.glb (final rigged model; when a later revision replaces it, move the previous one to iterations/ under its vN name),
+      <name>_sheet.png, <name>_render_hero.png, <name>_render_front.png, <name>_preview.html,
+      make_<name>.py, pose_check.py, face.py, iterations/<earlier vN>.glb
+5.4 Preview artifact: python3 VAULT/studio_tools/build_preview.py X.glb X_preview.html --title "<Title>" --emoji <emoji>
+    The template's <meta name="claude:search"> mentions Fly and a generic pet: replace its content with an accurate one, e.g.
+      sed -i 's|<meta name="claude:search" content="[^"]*">|<meta name="claude:search" content="Interactive 3D preview of a low-poly stud-style <description>. Orbit the model, play its Idle, Move, Roar and Grow animations, and toggle wireframe or skeleton. Looks like a Roblox pet viewer.">|' X_preview.html
+    Call guide(topic="pages") and guide(intent="other") once per session before the first publish (no artifact type fits; plain page).
+    Create: publish_files(files=[{"as":"index.html","path":<abs html path>}], title=<Title>, icon=<one word: gift / cookie>).
+    Revision: same tool with slug and base_version from the last result, label (e.g. "Better eyes"); reuse the same URL.
+    Tell the user you "created"/"updated" the artifact (never "published") and give the URL.
+5.5 Send images with SendUserFile (display "render"): the sheet after the first delivery, a before/after for revisions, renders.
+5.6 Report: what was kept, what improved, measured numbers (tris, validate, style_check vs original, seam gap, lowest point, height),
+    what is NOT verified (Roblox Studio import; the stud look in the live preview if not rendered), file list, an offer for next tweaks,
+    and that approval is needed before calling it final. Do not change the vault; if you did, add to CHANGELOG.md.
+
+-------------------------------------------------------------------------------------
+6. CLEAN RENDER (transparent 2048x2048 with the real stud texture)
+-------------------------------------------------------------------------------------
+6.1 $SCRATCH/render contains node_modules/three (0.160.0), index.html, shot.js (APPENDIX). Copy the GLB in as model.glb.
+6.2 Start a static server from that folder (background): (python3 -m http.server 8765 >/dev/null 2>&1 &) ; sleep 1
+6.3 index.html: importmap to ./node_modules/three; WebGLRenderer({antialias, alpha, preserveDrawingBuffer}), pixelRatio 1,
+    clear colour alpha 0, SRGB output, NoToneMapping. Lights: Hemisphere(0xffffff, 0x7a6a80, 1.7); key Directional(0xfff6ee, 2.3)
+    at (-2,4,5); fill (0xdfe8ff, .55) at (4,2,2); rim (0xffffff, .7) at (1,3,-5).
+    After load: textured (studs) materials: anisotropy 16, roughness = max(roughness, .85), metalness 0 (removes grey glare on the dark hide).
+    Untextured ("flat") materials are replaced with MeshBasicMaterial({vertexColors:true}) so eyes and lights read as glowing.
+    Camera: PerspectiveCamera fov 24 aimed at the bounding-box centre, distance = (|size|/2)/sin(fov/2)*0.93,
+    position c + d*(sin yaw*cos pitch, sin pitch, cos yaw*cos pitch). URL params s (size), yaw, pitch. Sets document.title='done'.
+    Facing: the pet faces +Z; NEGATIVE yaw puts the head on the RIGHT of the image (matches the creator's "transparent_right" render).
+6.4 shot.js: chromium.launch({args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']}), viewport s x s,
+    goto http://localhost:8765/index.html?<params>, wait for document.title, canvas screenshot with omitBackground:true.
+      node shot.js "s=2600&yaw=-50&pitch=12" 2600 raw_hero.png     (3/4 hero, head right)
+      node shot.js "s=2600&yaw=-15&pitch=8"  2600 raw_front.png    (near-front)
+    (Ignore the "GPU stall due to ReadPixels" console lines.)
+6.5 Post-process with PIL: crop to the alpha bounding box, paste centred on a transparent square 1.12 x the larger side,
+    resize to 2048x2048 LANCZOS, save as <name>_render_hero.png / _render_front.png in the deliverable folder.
+6.6 Look at the hero render once before sending. Tell the user the material tweak (matte studs, unlit glow) is render-only; the GLB is unchanged.
+
+-------------------------------------------------------------------------------------
+7. NEW KAIJU FROM THE SAME PIPELINE (how Crumblejaw was made; creative-freedom requests)
+-------------------------------------------------------------------------------------
+7.1 Pick a concept that pairs with existing work (a companion in the same set), keep the kaiju rules from style/KAIJU.md:
+    dark-or-strong hide, one armour colour family, one light accent, glow only on eyes (and small lights), chunky lofts, angry head,
+    V brows, fangs, horns, spine crystals, 3-claw paws, weapon/feature tail, same bone names and clips.
+7.2 Copy the finished Christmas script to make_<new>.py and transform it with exact string replacements in a Python patch script
+    (assert each target occurs exactly once; use re.sub with re.S for whole blocks delimited by section comments).
+    Gingerbread changes (all present in the APPENDIX script make_gingerbread_kaiju.py):
+    - Docstring rewritten. Palette: HIDE #a8632a, HIDE2 #7b431c, RED #e0213b, RED2 #8a1426, WHITE #fbf8f1, GREEN #2fbf6c, GOLD #ffc21f, CRUMB #c98a4b.
+    - Candy crystal colours cycle per crystal/blade through CANDY = red (#8a0a1e,#e8233f,#ffe0e6), green (#0d6a37,#34c46e,#e3ffef),
+      purple (#4b1a7a,#9a4be0,#f0e2ff), orange (#8a3a06,#ff8a1f,#fff0d9) via candy(); crystal(cols=None) uses candy().
+    - Eyes: socket #2a1206; iris rim #08a85a, back #05663a, centre #8dffcf; slit #eafff4 with white centre. Brows WHITE (icing). Nostrils #2a1206.
+    - Horns alternate WHITE/GREEN (mint candy cane).
+    - The hat/scarf block becomes: icing cap loft([((0,2.28,.34),.3,.07),((0,2.35,.6),.47,.08),((0,2.31,.9),.41,.07)],.45) WHITE (Head);
+      4 front drips at x (-.33,.1),(-.14,.16),(.1,.09),(.3,.14) (x, length) from (x,2.33,.9) downward; 2 side drips per side;
+      cherry at (.06,2.5,.62) 4-section loft RED + stem #4a7a1f; icing collar one band WHITE follow=True;
+      3 gumdrop buttons on the chest at (y,z) (1.36,.5),(1.1,.52),(.86,.5) colours #e8233f, #34c46e, #ffc21f.
+    - Armour: pauldrons CRUMB; shin blades and chest plates removed; peppermint disc on the OUTER face of each pauldron:
+      peppermint((sx*1.0, top-.04, z), (sx,0,0), .21 front / .18 back, .045) added with add(sv, None, render=rm).
+      peppermint(c, nrm, r, th, n=8): manifold solid (2n rim points, front ring at .92 r, domed front centre, back ring) for the
+      union check + a render mesh with n separate wedges (8 verts, 8 tris each), alternating RED/WHITE, winding fixed outward.
+    - Tail: stem WHITE (0,1.4..1.56,-1.98) then peppermint((0,1.72,-1.98), (1,0,0), .3, .07, 10) on Tail4; lights and star removed.
+    - Output names gingerbread_kaiju_vN.glb, gingerbread_vN_sheet.png.
+    Placement rule learnt: a decorative disc must sit just outside the surface it decorates: centre = outer face + ~0.015 along the
+    normal, so ~1/3 of its thickness overlaps (passes the floating check) and the face is fully visible.
+7.3 Build, render a 1400 px hero shot with the clean renderer (section 6) to judge the look (the quick sheet hides studs and
+    small colour pieces), fix, rebuild. Then section 4, 5 and 6 for final files; new artifact (title "Crumblejaw, the Gingerbread
+    Kaiju", icon "cookie", emoji 🍪).
+Crumblejaw measured: validate PASS tris 4800/5000, 22 bones, studs+flat, loops ok; bounds y -.012..2.883, z -2.28..1.476;
+seam gap 0.0; lowest -0.021.
+
+-------------------------------------------------------------------------------------
+8. USER-FACING CONDUCT FOR THIS TASK TYPE
+-------------------------------------------------------------------------------------
+- Short progress updates between long steps (what was found, what is being fixed next).
+- Keep the creature's identity on remakes; "make it better" = fix geometry/rig flaws + richer themed detail, not a redesign.
+- Revision requests ("better eyes") change only that part; rebuild, re-validate, re-pose-check, regenerate preview, update the
+  same artifact, send a before/after.
+- "Clean render" = section 6 output (transparent, studs, 2048), hero + front.
+- Never call it final before approval. Report measured numbers, list what is not verified.
+
+=====================================================================================
+APPENDIX - VERBATIM FINAL FILES (rebuild from these)
+=====================================================================================
+
+----- BEGIN FILE: make_christmas_kaiju_v2.py -----
+#!/usr/bin/env python3
+"""Christmas Kaiju v2: remake of christmas_kaiju.glb on the frost-kaiju pipeline (ONE unioned body, no floating pieces).
+python make_christmas_kaiju_v2.py VAULT_DIR OUT_DIR [version]
+Keeps: dark plum hide, red armour + crystal mane, white horns/claws/fangs, red glowing eyes, Santa hat with bobble,
+green/white scarf + gold bell, string lights on the tail, same 22 bones, clips Idle/Move/Roar/Grow.
+"""
+import sys, os, math, numpy as np, manifold3d as mf
+ROOT = os.path.abspath(sys.argv[1]); sys.path.insert(0, os.path.join(ROOT, "studio_tools"))
+import polish as P, glbio, rigkit, validate_glb, quick_render
+out = sys.argv[2]; VER = sys.argv[3] if len(sys.argv) > 3 else "v1"; os.makedirs(out, exist_ok=True); BUDGET = 5000
+A = lambda *v: np.array(v, float)
+HIDE, HIDE2, RED, RED2, WHITE, GREEN, GOLD, EYE = "#2b1a27", "#3d2636", "#c8142e", "#7d0a1c", "#f4f1ea", "#1f9a46", "#f2b41e", "#ff2414"
+CDEEP, CMID, CTIP = "#6a0616", "#d0162f", "#ffd9d9"          # candy-crystal ramp (root -> tip)
+BULBS = ["#ff3030", "#2ee65a", "#ffc928", "#2f8bff"]
+
+def solid(V, F):
+    V = np.asarray(V, float); F = np.asarray(F, int)
+    T = V[F]; vol = np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2])).sum()
+    if vol < 0: F = F[:, [0, 2, 1]]
+    return V, F
+
+def loft(secs, c=0.32):
+    """secs: [(centre, half_w, half_h)] -> chamfered-block tube (8-sided, flat ends)."""
+    C = np.array([s[0] for s in secs], float); T = np.gradient(C, axis=0); V = []; F = []; n = len(secs)
+    for (p, w, h), t in zip(secs, T):
+        t = t / np.linalg.norm(t); u = A(1, 0, 0) - t * t[0]
+        if np.linalg.norm(u) < 1e-3: u = A(0, 0, 1) - t * t[2]
+        u /= np.linalg.norm(u); v = np.cross(t, u)
+        for x, y in ((1, 1-c), (1-c, 1), (c-1, 1), (-1, 1-c), (-1, c-1), (c-1, -1), (1-c, -1), (1, c-1)):
+            V.append(np.asarray(p, float) + u*x*w + v*y*h)
+    for i in range(n-1):
+        for j in range(8):
+            a, b = i*8+j, i*8+(j+1) % 8; F += [[a, b, b+8], [a, b+8, a+8]]
+    for k in range(1, 7): F += [[0, k+1, k], [(n-1)*8, (n-1)*8+k, (n-1)*8+k+1]]
+    return solid(V, F)
+
+def spike(base, tip, w, th=None):
+    b, t = A(*base), A(*tip); d = t-b; u = np.cross(d, A(0, 1, 0) if abs(d[1]) < .9*np.linalg.norm(d) else A(1, 0, 0))
+    u /= np.linalg.norm(u); v = np.cross(d, u); v /= np.linalg.norm(v); th = th or w*.55; m = b + d*.35
+    V = [b, m+u*w, m+v*th, m-u*w, m-v*th, t]
+    return solid(V, [[0, 2, 1], [0, 3, 2], [0, 4, 3], [0, 1, 4], [5, 1, 2], [5, 2, 3], [5, 3, 4], [5, 4, 1]])
+
+def star5(c, r, depth, inner=.45):
+    """Chunky 5-point star facing +/-Z."""
+    c = A(*c); V = [c + A(0, 0, depth), c - A(0, 0, depth)]
+    for k in range(10):
+        a = math.pi/2 + k*math.pi/5; rr = r if k % 2 == 0 else r*inner; V.append(c + A(math.cos(a)*rr, math.sin(a)*rr, 0))
+    F = []
+    for k in range(10):
+        a, b = 2+k, 2+(k+1) % 10; F += [[0, a, b], [1, b, a]]
+    return solid(V, F)
+
+def M(s): return mf.Manifold(mf.Mesh(np.asarray(s[0], np.float32), np.asarray(s[1], np.uint32)))
+
+# ---------------- skeleton (same names as christmas_kaiju)
+BONES = [("Root", -1, (0, 0, 0)), ("Hips", 0, (0, .95, -.45)), ("Chest", 1, (0, 1.2, .1)), ("Neck", 2, (0, 1.55, .4)),
+         ("Head", 3, (0, 1.82, .55)), ("Jaw", 4, (0, 1.68, .68))]
+LEGS = []
+for nm, sx, z, par in (("FL", 1, .42, 2), ("FR", -1, .42, 2), ("BL", 1, -.62, 1), ("BR", -1, -.62, 1)):
+    i = len(BONES); x = .66*sx
+    BONES += [(nm+"_Up", par, (x*.85, 1.05, z)), (nm+"_Low", i, (x, .6, z+.02)), (nm+"_Paw", i+1, (x, .24, z+.08))]; LEGS.append((nm, sx, z, i))
+TAIL = [(0, .95, -.8), (0, .55, -1.3), (0, .62, -1.8), (0, 1.08, -2.05)]
+t0 = len(BONES)
+for k, p in enumerate(TAIL): BONES.append(("Tail%d" % (k+1), 1 if k == 0 else t0+k-1, p))
+BI = {b[0]: i for i, b in enumerate(BONES)}
+
+# ---------------- connected body
+core = []
+def body(s, col, *chain): core.append((s, col, [BI[c] for c in chain]))
+def dense(secs):
+    o = [secs[0]]
+    for (a, w, h), (b, w2, h2) in zip(secs, secs[1:]): o += [(tuple((A(*a)+A(*b))/2), (w+w2)/2, (h+h2)/2), (b, w2, h2)]
+    return o
+body(loft([((0, .93, -1.0), .26, .24), ((0, .98, -.68), .5, .42), ((0, 1.04, -.22), .46, .4), ((0, 1.2, .2), .68, .56), ((0, 1.24, .52), .56, .47)]), HIDE, "Hips", "Chest")
+body(loft([((0, 1.3, .28), .42, .36), ((0, 1.62, .45), .36, .32), ((0, 1.86, .6), .33, .3)]), HIDE, "Chest", "Neck", "Head")
+# head: wide skull with a squared jowl, brow shelf built in
+body(loft([((0, 1.9, .34), .34, .26), ((0, 2.0, .58), .52, .35), ((0, 1.98, .86), .5, .32), ((0, 1.95, 1.04), .42, .25)]), HIDE, "Head")
+body(loft([((0, 1.82, .88), .32, .17), ((0, 1.79, 1.2), .27, .14), ((0, 1.78, 1.44), .21, .115)]), HIDE2, "Head")       # muzzle
+TAILC = [((0, .98, -.85), .27, .25), ((0, .58, -1.3), .22, .2), ((0, .6, -1.8), .17, .16), ((0, 1.08, -2.05), .13, .12), ((0, 1.45, -1.98), .095, .09)]
+for nm, sx, z, i in LEGS:
+    x = .66*sx; front = nm[0] == "F"; r = 1.0 if front else .93
+    body(loft(dense([((x*.62, 1.18 if front else 1.05, z-.02), .2*r, .24*r), ((x*.95, .94, z), .27*r, .31*r), ((x, .62, z+(0 if front else -.08)), .2*r, .22*r),
+               ((x, .4, z+.05), .27*r, .28*r), ((x, .2, z+.1), .23*r, .24*r)])), HIDE, nm+"_Up", nm+"_Low", nm+"_Paw")
+    body(loft([((x, .02, z+.12), .31*r, .29), ((x, .2, z+.14), .31*r, .29), ((x, .3, z+.1), .22*r, .2)]), HIDE2, nm+"_Paw")
+body(loft(dense(TAILC)), HIDE, "Tail1", "Tail2", "Tail3", "Tail4")
+
+man = []; ids = {}
+for s, col, ch in core:
+    x = M(s).as_original(); assert not x.is_empty(), "bad solid"; ids[x.original_id()] = (col, ch); man.append(x)
+U = man[0]
+for x in man[1:]: U = U + x
+assert len(U.decompose()) == 1, "body is not one connected piece"
+g = U.to_mesh(); V = np.asarray(g.vert_properties)[:, :3].astype(float); F = np.asarray(g.tri_verts).astype(int)
+runs = list(g.run_index); src = np.zeros(len(F), int)
+for k, oid in enumerate(g.run_original_id): src[runs[k]//3:(runs[k+1]//3 if k+1 < len(runs) else len(F))] = oid
+
+cl = lambda v: min(max(v, 0.0), 1.0)
+LEGCH = {BI[n+"_Up"]: (BI[n+"_Up"], BI[n+"_Low"], BI[n+"_Paw"], BI["Chest" if n[0] == "F" else "Hips"]) for n, *_ in LEGS}
+def chain_w(p, ch):
+    if len(ch) == 1: return {ch[0]: 1.0}
+    if ch[0] in LEGCH:
+        up, lo, paw, par = LEGCH[ch[0]]; y = p[1]
+        wb = cl((y-.8)/.35); wl = cl((.6-y)/.22+.5); wp = cl((.27-y)/.14+.5)
+        return {par: wb, up: (1-wb)*(1-wl), lo: (1-wb)*wl*(1-wp), paw: (1-wb)*wl*wp}
+    d = np.array([np.linalg.norm(p - A(*BONES[j][2])) for j in ch]); a, b = np.argsort(d)[:2]
+    wa, wb = 1/(d[a]**4+1e-6), 1/(d[b]**4+1e-6); return {ch[a]: wa/(wa+wb), ch[b]: wb/(wa+wb)}
+
+_, first, weld = np.unique(np.round(V, 4), axis=0, return_index=True, return_inverse=True); weld = weld.reshape(-1)
+WV = V[first]; N = len(WV); W = np.zeros((N, len(BONES))); cnt = np.zeros(N)
+for oid, (col, ch) in ids.items():
+    for v in np.unique(weld[F[src == oid]]):
+        for j, w in chain_w(WV[v], ch).items(): W[v, j] += w
+        cnt[v] += 1
+W /= cnt[:, None]
+E0 = weld[F][:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2); E0 = np.vstack([E0, E0[:, ::-1]])
+for _ in range(4):
+    acc = np.zeros_like(W); deg = np.zeros(N); np.add.at(acc, E0[:, 0], W[E0[:, 1]]); np.add.at(deg, E0[:, 0], 1)
+    W = .5*W + .5*acc/np.maximum(deg, 1)[:, None]
+
+def top4(w):
+    j = np.argsort(w)[::-1][:4]; v = w[j]/w[j].sum(); return [(int(a), float(b)) for a, b in zip(j, v)]
+def finish(V_, F_, col, weights):
+    m = P.mesh(V_, F_); n = len(V_); J = np.zeros((n, 4), int); Q = np.zeros((n, 4))
+    for i in range(n):
+        for k, (j, w) in enumerate(weights(i)): J[i, k] = j; Q[i, k] = w
+    m["joints"], m["weights"] = J, Q
+    if isinstance(col, str): return P.paint(m, col)
+    m["col"] = np.array([P.rgb(c) for c in col]); return m
+
+studs = []
+for oid, (col, ch) in ids.items():
+    f = F[src == oid]
+    if not len(f): continue
+    used, inv = np.unique(f, return_inverse=True); studs.append(finish(V[used], inv.reshape(-1, 3), col, lambda i: top4(W[weld[used[i]]])))
+
+whole = U; flat = []; NFLOAT = [0]
+def add(s, col, bone=None, dst=None, follow=False):
+    """bone: rigid to that bone. None: rigid with the body surface it is rooted on. follow=True: every vertex copies the
+    weights of its nearest body vertex (long pieces lying along the body, e.g. scarf, light wire)."""
+    global whole
+    if len(s) == 3: col = s[2]; s = s[:2]
+    x = M(s); assert (x ^ whole).volume() > 1e-7, "floating piece at %s" % s[0].mean(0).round(2)
+    whole = whole + x
+    if bone: w = [(BI[bone], 1.0)]; fn = lambda i: w
+    elif follow:
+        near = np.linalg.norm(s[0][:, None] - WV[None], axis=2).argmin(1); fn = lambda i: top4(W[near[i]])
+    else:
+        d = np.linalg.norm(s[0][:, None] - WV[None], axis=2); w = top4(W[d.min(0).argsort()[:6]].mean(0)); fn = lambda i: w
+    (studs if dst is None else dst).append(finish(s[0], s[1], col, fn))
+
+def crystal(base, tip, r, bone=None, cols=(CDEEP, CMID, CTIP)):
+    b, t = A(*base), A(*tip); d = t-b; u = np.cross(d, A(0, 1, 0) if abs(d[1]) < .9*np.linalg.norm(d) else A(1, 0, 0))
+    u /= np.linalg.norm(u); v = np.cross(d, u); v /= np.linalg.norm(v); Vc = []
+    for at, rr in ((0, .7), (.58, 1.0)):
+        Vc += [b+d*at+(u*math.cos(k*math.pi/3)+v*math.sin(k*math.pi/3))*r*rr for k in range(6)]
+    Vc.append(t); Fc = [[0, k+1, k] for k in range(1, 5)]
+    for k in range(6):
+        n = (k+1) % 6; Fc += [[k, n, n+6], [k, n+6, k+6], [k+6, n+6, 12]]
+    add(solid(Vc, Fc), [cols[0]]*6+[cols[1]]*6+[cols[2]], bone)
+
+def eye_plate(inner, outer, top_h, bot_h, zb, zf, dome, cols):
+    """Almond eye plate on the face (+Z): 8-point outline from inner to outer corner, flat back at zb, domed front at zf.
+    cols = (front rim, back, front centre) -> radial gradient on the front."""
+    inner, outer = A(*inner), A(*outer); a = outer-inner; L = np.linalg.norm(a); a /= L; b = A(-a[1], a[0])
+    if b[1] < 0: b = -b
+    ring = [(0, 0)] + [(t, top_h*math.sin(math.pi*t**.8)) for t in (.25, .5, .75)] + [(1, 0)] + [(t, -bot_h*math.sin(math.pi*t)) for t in (.75, .5, .25)]
+    P2 = [inner + a*t*L + b*y for t, y in ring]; c2 = sum(P2)/len(P2); n = len(P2)
+    V = [A(p[0], p[1], zf) for p in P2] + [A(p[0], p[1], zb) for p in P2] + [A(c2[0], c2[1], zf+dome), A(c2[0], c2[1], zb)]
+    F = []
+    for k in range(n):
+        j = (k+1) % n; F += [[2*n, k, j], [2*n+1, n+j, n+k], [k, n+k, n+j], [k, n+j, j]]
+    s_ = solid(V, F); return s_[0], s_[1], [cols[0]]*n + [cols[1]]*n + [cols[2], cols[1]]
+
+def blade(base, tip, w, bone=None):
+    """Cheap 8-tri blade for secondary spines: dark-red root, bright tip."""
+    s = spike(base, tip, w, w*.42); add(s, [CDEEP, CMID, CMID, CMID, CMID, CTIP], bone)
+
+# ---------------- jaw + face
+add(loft([((0, 1.62, .62), .31, .11), ((0, 1.55, .96), .28, .09), ((0, 1.53, 1.36), .19, .075)]), HIDE2, "Jaw")
+add(loft([((0, 1.49, .72), .2, .055), ((0, 1.46, 1.33), .13, .045)]), RED2, "Jaw")                                    # tongue
+add(loft([((0, 2.03, 1.0), .09, .05), ((0, 1.92, 1.4), .13, .05)]), RED, "Head")                                      # nose plate
+for s in (1, -1):
+    for x, z, ln, r in ((.16, 1.37, .2, .055), (.075, 1.41, .09, .035), (.22, 1.17, .11, .042), (.25, .99, .09, .038)):
+        add(spike((s*x, 1.73, z), (s*(x+.012), 1.69-ln, z+.01), r), WHITE, "Head")
+    for x, z in ((.1, 1.34), (.2, 1.08)):
+        add(spike((s*x, 1.57, z), (s*x, 1.72, z+.01), .042), WHITE, "Jaw")
+    add(loft([((s*.085, 1.875, 1.425), .042, .018), ((s*.1, 1.875, 1.465), .03, .014)]), "#0a0508", "Head")        # nostril
+    # eye: dark socket -> glowing red iris (dark rim, hot centre) -> slit pupil of white-hot fire -> highlight
+    ein, eout = A(s*.13, 2.0), A(s*.4, 2.11); ec = (ein+eout)/2; ea = (eout-ein)/np.linalg.norm(eout-ein)
+    add(eye_plate(ec+(ein-ec)*1.28, ec+(eout-ec)*1.22, .095, .075, .95, 1.072, 0, ["#0b0408"]*3), "dummy", "Head")
+    add(eye_plate(ein, eout, .068, .056, 1.0, 1.088, .022, ["#a8000e", "#7a0009", "#ff3a1c"]), "dummy", "Head", flat)
+    eb = A(-ea[1], ea[0]) * (1 if ea[0]*s > 0 else -1); eb = eb if eb[1] > 0 else -eb; pc = ec
+    add(eye_plate(pc-eb*.058, pc+eb*.058, .02, .02, 1.04, 1.106, .01, ["#ffb020", "#ffb020", "#fffbe0"]), "dummy", "Head", flat)
+    hl = ec + (eout-ec)*.42 + eb*.03
+    add(spike((hl[0], hl[1], 1.07), (hl[0], hl[1], 1.13), .02, .02), WHITE, "Head", flat)
+    add(loft([((s*.03, 2.14, 1.09), .075, .05), ((s*.23, 2.225, 1.1), .1, .062), ((s*.5, 2.33, .93), .07, .05)]), HIDE2, "Head")    # angry brow
+    # candy-cane horns: alternating red/white segments, sweep out-up-back then hook forward
+    hp = [A(s*.36, 2.06, .5), A(s*.58, 2.24, .4), A(s*.78, 2.44, .3), A(s*.9, 2.64, .26), A(s*.92, 2.76, .34), A(s*.86, 2.83, .44)]
+    hr = [.15, .13, .11, .09, .07, .05]
+    pts = []; rs = []
+    for k in range(len(hp)-1):
+        for f in ((0, .5) if k < 3 else (0,)): pts.append(hp[k]*(1-f)+hp[k+1]*f); rs.append(hr[k]*(1-f)+hr[k+1]*f)
+    pts.append(hp[-1]); rs.append(hr[-1])
+    for k in range(len(pts)-1):
+        add(loft([(pts[k], rs[k], rs[k]), (pts[k+1]+(pts[k+1]-pts[k])*.06, rs[k+1], rs[k+1])], .4), WHITE if k % 2 == 0 else RED, "Head")
+    # crystal mane: long red candy blades fanning from the cheeks/neck
+    for ang, ln, r, y in ((30, .82, .12, 2.0), (2, .9, .13, 1.84), (-28, .76, .115, 1.68), (-55, .56, .095, 1.54)):
+        a = math.radians(ang); b = A(s*.3, y, .44)
+        crystal(b, b + A(s*math.cos(a), math.sin(a), -.55)*ln, r, "Head")
+
+# ---------------- Santa hat (brim + drooping cone + bobble), all on Head
+add(loft([((0, 2.26, .5), .47, .41), ((0, 2.36, .49), .5, .43), ((0, 2.43, .48), .47, .41)], .45), WHITE, "Head")         # fur brim
+hat = [((0, 2.4, .48), .41, .36), ((.02, 2.56, .44), .34, .3), ((.08, 2.68, .38), .25, .22), ((.19, 2.76, .33), .17, .14),
+       ((.33, 2.79, .31), .11, .095), ((.46, 2.73, .33), .07, .065)]
+add(loft(hat, .35), RED, "Head")
+bob = A(.54, 2.66, .34)
+add(loft([(bob+A(0, -.12, 0), .06, .06), (bob+A(0, -.07, 0), .12, .12), (bob+A(0, .05, 0), .12, .12), (bob+A(0, .11, 0), .05, .05)], .4), WHITE, "Head")
+
+# ---------------- scarf (striped collar + two hanging tails) and gold bell
+NECK_A, NECK_B = A(0, 1.32, .3), A(0, 1.68, .5)
+def neckpt(f): return NECK_A*(1-f)+NECK_B*f
+for k, (f0, f1) in enumerate(((.12, .27), (.27, .42), (.42, .57))):
+    add(loft([(neckpt(f0), .5, .44), (neckpt(f1), .5, .44)], .4), GREEN if k % 2 == 0 else WHITE, follow=True)
+tailpts = [A(.24, 1.5, .78), A(.3, 1.32, .84), A(.33, 1.12, .86), A(.34, .94, .86)]
+for k in range(len(tailpts)-1):
+    add(loft([(tailpts[k], .11, .035), (tailpts[k+1]+(tailpts[k+1]-tailpts[k])*.08, .11, .035)], .3), WHITE if k % 2 else GREEN, "Chest")
+add(loft([(tailpts[-1]+A(0, .02, 0), .13, .04), (tailpts[-1]+A(0, -.06, 0), .13, .04)], .3), WHITE, "Chest")          # fringe
+add(loft([(A(.18, 1.52, .74), .06, .04), (A(.3, 1.44, .82), .07, .045)], .4), GREEN, "Chest")                         # knot
+bell = A(-.02, 1.36, .86)
+add(loft([(bell+A(0, .1, -.04), .035, .035), (bell+A(0, .04, 0), .08, .08), (bell+A(0, -.07, .01), .13, .13), (bell+A(0, -.11, .01), .14, .14)], .4), GOLD, "Chest")
+add(loft([(bell+A(0, -.1, .01), .04, .04), (bell+A(0, -.16, .01), .035, .035)], .3), "#6b4a0a", "Chest")              # clapper
+
+# ---------------- armour: red pauldrons, white fur cuffs, claws
+for nm, sx, z, i in LEGS:
+    x = .66*sx; front = nm[0] == "F"; top = 1.06 if front else .98; r = 1.0 if front else .93
+    add(loft([((x*.9, top+.13, z), .21, .21), ((x*1.15, top-.02, z), .23, .3), ((x*1.18, top-.25, z), .13, .2)], .4), RED)
+    add(loft([((x*1.2, top-.22, z), .14, .2), ((x*1.22, top-.3, z), .13, .19)], .4), WHITE)                            # fur trim
+    o = 0 if front else -.07
+    add(loft([((x, .66, z+.21+o), .05, .025), ((x, .48, z+.31+o*.5), .13, .045), ((x, .28, z+.34), .08, .03)], .5), RED)   # shin blade
+    add(loft([((x, .27, z+.1), .3*r, .3*r), ((x, .38, z+.08), .29*r, .29*r)], .4), WHITE, nm+"_Paw")                    # fur cuff
+    if front: crystal((x*1.18, top, z), (x*1.6, top+.55, z-.3), .13)
+    else: blade((x*1.18, top, z), (x*1.5, top+.36, z-.34), .1)
+    for dx in (-.19, 0, .19):
+        add(loft([((x+dx, .1, z+.34), .085, .1), ((x+dx, .08, z+.5), .075, .08), ((x+dx, .02, z+.62), .025, .025)], .4), WHITE, nm+"_Paw")
+# spine: centre crystals + paired side blades
+for p, h, r in (((0, 1.9, .2), .62, .13), ((0, 1.62, -.04), .9, .17), ((0, 1.34, -.34), .74, .155), ((0, 1.3, -.7), .58, .13), ((0, 1.1, -1.0), .4, .1)):
+    crystal((0, p[1]-.18, p[2]+.05), (0, p[1]+h*.9, p[2]-h*.55), r)
+    for sd in (1, -1): blade((sd*.12, p[1]-.2, p[2]-.08), (sd*(.16+h*.36), p[1]+h*.36, p[2]-h*.5), r*.7)
+for p in ((0, .72, -1.3), (0, .72, -1.78)):
+    blade((0, p[1]-.1, p[2]), (0, p[1]+.3, p[2]-.16), .07)
+for y, z, w in ((1.02, .72, .17), (.8, .4, .15)):                                                       # chest plates
+    add(loft([((0, y+.14, z-.13), w, .06), ((0, y, z), w*1.15, .075), ((0, y-.13, z-.08), w*.6, .05)], .45), RED)
+
+# ---------------- tail: fur band + gold star tip + string lights spiralling down the tail
+add(loft([((0, 1.16, -2.08), .17, .16), ((0, 1.3, -2.06), .16, .15)], .4), WHITE, "Tail4")
+add(loft([((0, 1.4, -1.98), .06, .06), ((0, 1.56, -1.98), .07, .07)], .4), GOLD, "Tail4")                              # star stem
+add(star5((0, 1.64, -1.98), .3, .08), GOLD, "Tail4")
+def tail_at(f):
+    """Point, frame and half sizes along the tail centre line (f in 0..1)."""
+    k = min(int(f*(len(TAILC)-1)), len(TAILC)-2); a = f*(len(TAILC)-1)-k
+    p = A(*TAILC[k][0])*(1-a)+A(*TAILC[k+1][0])*a; w = TAILC[k][1]*(1-a)+TAILC[k+1][1]*a; h = TAILC[k][2]*(1-a)+TAILC[k+1][2]*a
+    t = A(*TAILC[k+1][0])-A(*TAILC[k][0]); t /= np.linalg.norm(t); u = A(1, 0, 0)-t*t[0]; u /= np.linalg.norm(u); v = np.cross(t, u)
+    return p, u, v, w, h
+NW = 14; wire = []
+for i in range(NW+1):
+    f = .06+.78*i/NW; p, u, v, w, h = tail_at(f); th = 2*math.pi*2.2*i/NW
+    wire.append((p + (u*math.cos(th)*w + v*math.sin(th)*h)*.98, math.cos(th), math.sin(th), u, v))
+add(loft([(q[0], .022, .022) for q in wire], .4), "#16331d", follow=True)
+for n_, i in enumerate(range(1, NW, 2)):
+    q, cu, sv, u, v = wire[i]; nrm = u*cu+v*sv; nrm /= np.linalg.norm(nrm)
+    add(spike(q - nrm*.015, q + nrm*.15, .065, .065), BULBS[n_ % 4], None, flat, follow=True)
+
+# ---------------- style pipeline
+def join(ms):
+    r = P.join(ms); r["joints"] = np.vstack([m["joints"] for m in ms]); r["weights"] = np.vstack([m["weights"] for m in ms]); return r
+body_m = join(studs); body_m = P.facet_shade(body_m, .06, seed=7); H = 2.9
+body_m = P.stud_uv(body_m, .03*H); body_m = P.soften_facets(body_m, .2); body_m = P.bake_light(body_m, sky=.22, ground=.14)
+glow = P.soften_facets(join(flat), .2)
+static = os.path.join(out, "_s.glb"); final = os.path.join(out, "christmas_kaiju_%s.glb" % VER)
+glbio.write_glb(static, [(body_m, "studs"), (glow, "flat")], os.path.join(ROOT, "textures", "studs.png"))
+
+# ---------------- clips
+def q(rx=0, ry=0, rz=0):
+    def one(i, d):
+        a = math.radians(d)/2; v = [0, 0, 0, math.cos(a)]; v[i] = math.sin(a); return v
+    def mul(a, b): return [a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+                           a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]]
+    return mul(mul(one(2, rz), one(1, ry)), one(0, rx))
+def clip(n, fn):
+    frames = [fn(i/n) for i in range(n+1)]; tr = []
+    for name in frames[0]:
+        j = BI[name[0]]; kind = name[1]; vals = [f[name] for f in frames]
+        if kind == "r": tr.append((j, "rotation", [q(*v) for v in vals]))
+        elif kind == "t":
+            rest = A(*BONES[j][2]) - (A(*BONES[BONES[j][1]][2]) if BONES[j][1] >= 0 else 0)
+            tr.append((j, "translation", [rest + A(0, v, 0) for v in vals]))
+        else: tr.append((j, "scale", [[v]*3 for v in vals]))
+    return dict(fps=30, n=n+1, tracks=tr)
+S = lambda t, k=1, ph=0: math.sin(2*math.pi*k*t + ph) if ph else math.sin(2*math.pi*k*(t % 1))
+def tail(t, a, k=1): return {("Tail%d" % i, "r"): (0, a*S(t, k, -.7*i), 0) for i in range(1, 5)}
+def idle(t):
+    t = t % 1; d = {("Hips", "t"): .015+.012*S(t, 2), ("Chest", "r"): (1.5*S(t), 0, 0), ("Neck", "r"): (2*S(t, 1, -.6), 0, 0),
+                    ("Head", "r"): (0, 5*S(t), 2*S(t, 1, 1.2)), ("Jaw", "r"): (3+3*S(t, 2), 0, 0)}
+    d.update(tail(t, 8)); return d
+def move(t):
+    t = t % 1; d = {("Hips", "t"): .06+.03*math.cos(4*math.pi*t), ("Chest", "r"): (2*S(t, 2), 0, 1.5*S(t)), ("Head", "r"): (-2*S(t, 2), 0, -3*S(t))}
+    for nm, ph in (("FL", 0), ("BR", 0), ("FR", .5), ("BL", .5)):
+        a = 2*math.pi*(t+ph); d[(nm+"_Up", "r")] = (-20*math.sin(a), 0, 0); d[(nm+"_Low", "r")] = (24*max(0, math.cos(a)), 0, 0); d[(nm+"_Paw", "r")] = (20*math.sin(a)-24*max(0, math.cos(a))-8*max(0, math.cos(a))**2, 0, 0)   # sole stays level, toes lift on swing
+    d.update(tail(t, 11)); return d
+def bump(t, c, w): return math.exp(-((t-c)/w)**2)
+def roar(t):
+    env = math.sin(math.pi*t)**2; open_ = bump(t, .55, .2)*env**.2; wind = bump(t, .22, .1)*env**.2
+    d = {("Neck", "r"): (8*wind-14*open_, 0, 0), ("Head", "r"): (8*wind-16*open_, 0, 2.5*math.sin(t*90)*open_), ("Jaw", "r"): (32*open_, 0, 0),
+         ("Chest", "r"): (3*wind-5*open_, 0, 0), ("Hips", "t"): .03*wind}
+    for nm in ("FL", "FR"): d[(nm+"_Up", "r")] = (-6*open_, 0, 0)
+    d.update({k: (v[0], v[1]*env, v[2]) for k, v in tail(t, 14, 2).items()}); return d
+def grow(t):
+    keys = [(0, 1), (.2, .86), (.55, 1.25), (.78, .96), (1, 1)]
+    for (a, x), (b, y) in zip(keys, keys[1:]):
+        if a <= t <= b: s = x+(y-x)*(1-math.cos(math.pi*(t-a)/(b-a)))/2
+    return {("Root", "s"): s, ("Head", "r"): (-10*bump(t, .55, .12), 0, 0), ("Jaw", "r"): (20*bump(t, .58, .12), 0, 0)}
+clips = {"Idle": clip(96, idle), "Move": clip(30, move), "Roar": clip(60, roar), "Grow": clip(36, grow)}
+for n_ in ("Roar", "Grow"):
+    for _, _, vals in clips[n_]["tracks"]: vals[-1] = vals[0]
+rigkit.add_rig(static, final, BONES, clips); os.remove(static)
+quick_render.render(glbio.read_meshes(final), 420).save(os.path.join(out, "christmas_%s_sheet.png" % VER))
+r = validate_glb.check(final, BUDGET, list(clips)); print(r["ok"], r["tris"], r["bones"], r["problems"], r["bounds"])
+
+----- END FILE: make_christmas_kaiju_v2.py -----
+
+----- BEGIN FILE: make_gingerbread_kaiju.py -----
+#!/usr/bin/env python3
+"""Crumblejaw, the Gingerbread Kaiju: companion to the Christmas Kaiju v2, same pipeline, rig (22 bones) and clips.
+python make_gingerbread_kaiju.py VAULT_DIR OUT_DIR [version]
+Gingerbread hide, white icing brows/cuffs/claws, glowing mint gumdrop eyes, candy-shard mane + spines in gumdrop colours,
+peppermint-swirl shoulder discs, gumdrop buttons, icing cap with drips + cherry, mint candy-cane horns, peppermint tail wheel.
+"""
+import sys, os, math, numpy as np, manifold3d as mf
+ROOT = os.path.abspath(sys.argv[1]); sys.path.insert(0, os.path.join(ROOT, "studio_tools"))
+import polish as P, glbio, rigkit, validate_glb, quick_render
+out = sys.argv[2]; VER = sys.argv[3] if len(sys.argv) > 3 else "v1"; os.makedirs(out, exist_ok=True); BUDGET = 5000
+A = lambda *v: np.array(v, float)
+HIDE, HIDE2, RED, RED2, WHITE, GREEN, GOLD, EYE = "#a8632a", "#7b431c", "#e0213b", "#8a1426", "#fbf8f1", "#2fbf6c", "#ffc21f", "#2dff9a"
+CRUMB = "#c98a4b"
+CDEEP, CMID, CTIP = "#6a0616", "#d0162f", "#ffd9d9"          # candy-crystal ramp (root -> tip)
+CANDY = [("#8a0a1e", "#e8233f", "#ffe0e6"), ("#0d6a37", "#34c46e", "#e3ffef"), ("#4b1a7a", "#9a4be0", "#f0e2ff"), ("#8a3a06", "#ff8a1f", "#fff0d9")]
+_cc = [0]
+def candy():
+    _cc[0] += 1; return CANDY[_cc[0] % 4]
+
+def solid(V, F):
+    V = np.asarray(V, float); F = np.asarray(F, int)
+    T = V[F]; vol = np.einsum("ij,ij->i", T[:, 0], np.cross(T[:, 1], T[:, 2])).sum()
+    if vol < 0: F = F[:, [0, 2, 1]]
+    return V, F
+
+def loft(secs, c=0.32):
+    """secs: [(centre, half_w, half_h)] -> chamfered-block tube (8-sided, flat ends)."""
+    C = np.array([s[0] for s in secs], float); T = np.gradient(C, axis=0); V = []; F = []; n = len(secs)
+    for (p, w, h), t in zip(secs, T):
+        t = t / np.linalg.norm(t); u = A(1, 0, 0) - t * t[0]
+        if np.linalg.norm(u) < 1e-3: u = A(0, 0, 1) - t * t[2]
+        u /= np.linalg.norm(u); v = np.cross(t, u)
+        for x, y in ((1, 1-c), (1-c, 1), (c-1, 1), (-1, 1-c), (-1, c-1), (c-1, -1), (1-c, -1), (1, c-1)):
+            V.append(np.asarray(p, float) + u*x*w + v*y*h)
+    for i in range(n-1):
+        for j in range(8):
+            a, b = i*8+j, i*8+(j+1) % 8; F += [[a, b, b+8], [a, b+8, a+8]]
+    for k in range(1, 7): F += [[0, k+1, k], [(n-1)*8, (n-1)*8+k, (n-1)*8+k+1]]
+    return solid(V, F)
+
+def spike(base, tip, w, th=None):
+    b, t = A(*base), A(*tip); d = t-b; u = np.cross(d, A(0, 1, 0) if abs(d[1]) < .9*np.linalg.norm(d) else A(1, 0, 0))
+    u /= np.linalg.norm(u); v = np.cross(d, u); v /= np.linalg.norm(v); th = th or w*.55; m = b + d*.35
+    V = [b, m+u*w, m+v*th, m-u*w, m-v*th, t]
+    return solid(V, [[0, 2, 1], [0, 3, 2], [0, 4, 3], [0, 1, 4], [5, 1, 2], [5, 2, 3], [5, 3, 4], [5, 4, 1]])
+
+def star5(c, r, depth, inner=.45):
+    """Chunky 5-point star facing +/-Z."""
+    c = A(*c); V = [c + A(0, 0, depth), c - A(0, 0, depth)]
+    for k in range(10):
+        a = math.pi/2 + k*math.pi/5; rr = r if k % 2 == 0 else r*inner; V.append(c + A(math.cos(a)*rr, math.sin(a)*rr, 0))
+    F = []
+    for k in range(10):
+        a, b = 2+k, 2+(k+1) % 10; F += [[0, a, b], [1, b, a]]
+    return solid(V, F)
+
+def M(s): return mf.Manifold(mf.Mesh(np.asarray(s[0], np.float32), np.asarray(s[1], np.uint32)))
+
+# ---------------- skeleton (same names as christmas_kaiju)
+BONES = [("Root", -1, (0, 0, 0)), ("Hips", 0, (0, .95, -.45)), ("Chest", 1, (0, 1.2, .1)), ("Neck", 2, (0, 1.55, .4)),
+         ("Head", 3, (0, 1.82, .55)), ("Jaw", 4, (0, 1.68, .68))]
+LEGS = []
+for nm, sx, z, par in (("FL", 1, .42, 2), ("FR", -1, .42, 2), ("BL", 1, -.62, 1), ("BR", -1, -.62, 1)):
+    i = len(BONES); x = .66*sx
+    BONES += [(nm+"_Up", par, (x*.85, 1.05, z)), (nm+"_Low", i, (x, .6, z+.02)), (nm+"_Paw", i+1, (x, .24, z+.08))]; LEGS.append((nm, sx, z, i))
+TAIL = [(0, .95, -.8), (0, .55, -1.3), (0, .62, -1.8), (0, 1.08, -2.05)]
+t0 = len(BONES)
+for k, p in enumerate(TAIL): BONES.append(("Tail%d" % (k+1), 1 if k == 0 else t0+k-1, p))
+BI = {b[0]: i for i, b in enumerate(BONES)}
+
+# ---------------- connected body
+core = []
+def body(s, col, *chain): core.append((s, col, [BI[c] for c in chain]))
+def dense(secs):
+    o = [secs[0]]
+    for (a, w, h), (b, w2, h2) in zip(secs, secs[1:]): o += [(tuple((A(*a)+A(*b))/2), (w+w2)/2, (h+h2)/2), (b, w2, h2)]
+    return o
+body(loft([((0, .93, -1.0), .26, .24), ((0, .98, -.68), .5, .42), ((0, 1.04, -.22), .46, .4), ((0, 1.2, .2), .68, .56), ((0, 1.24, .52), .56, .47)]), HIDE, "Hips", "Chest")
+body(loft([((0, 1.3, .28), .42, .36), ((0, 1.62, .45), .36, .32), ((0, 1.86, .6), .33, .3)]), HIDE, "Chest", "Neck", "Head")
+# head: wide skull with a squared jowl, brow shelf built in
+body(loft([((0, 1.9, .34), .34, .26), ((0, 2.0, .58), .52, .35), ((0, 1.98, .86), .5, .32), ((0, 1.95, 1.04), .42, .25)]), HIDE, "Head")
+body(loft([((0, 1.82, .88), .32, .17), ((0, 1.79, 1.2), .27, .14), ((0, 1.78, 1.44), .21, .115)]), HIDE2, "Head")       # muzzle
+TAILC = [((0, .98, -.85), .27, .25), ((0, .58, -1.3), .22, .2), ((0, .6, -1.8), .17, .16), ((0, 1.08, -2.05), .13, .12), ((0, 1.45, -1.98), .095, .09)]
+for nm, sx, z, i in LEGS:
+    x = .66*sx; front = nm[0] == "F"; r = 1.0 if front else .93
+    body(loft(dense([((x*.62, 1.18 if front else 1.05, z-.02), .2*r, .24*r), ((x*.95, .94, z), .27*r, .31*r), ((x, .62, z+(0 if front else -.08)), .2*r, .22*r),
+               ((x, .4, z+.05), .27*r, .28*r), ((x, .2, z+.1), .23*r, .24*r)])), HIDE, nm+"_Up", nm+"_Low", nm+"_Paw")
+    body(loft([((x, .02, z+.12), .31*r, .29), ((x, .2, z+.14), .31*r, .29), ((x, .3, z+.1), .22*r, .2)]), HIDE2, nm+"_Paw")
+body(loft(dense(TAILC)), HIDE, "Tail1", "Tail2", "Tail3", "Tail4")
+
+man = []; ids = {}
+for s, col, ch in core:
+    x = M(s).as_original(); assert not x.is_empty(), "bad solid"; ids[x.original_id()] = (col, ch); man.append(x)
+U = man[0]
+for x in man[1:]: U = U + x
+assert len(U.decompose()) == 1, "body is not one connected piece"
+g = U.to_mesh(); V = np.asarray(g.vert_properties)[:, :3].astype(float); F = np.asarray(g.tri_verts).astype(int)
+runs = list(g.run_index); src = np.zeros(len(F), int)
+for k, oid in enumerate(g.run_original_id): src[runs[k]//3:(runs[k+1]//3 if k+1 < len(runs) else len(F))] = oid
+
+cl = lambda v: min(max(v, 0.0), 1.0)
+LEGCH = {BI[n+"_Up"]: (BI[n+"_Up"], BI[n+"_Low"], BI[n+"_Paw"], BI["Chest" if n[0] == "F" else "Hips"]) for n, *_ in LEGS}
+def chain_w(p, ch):
+    if len(ch) == 1: return {ch[0]: 1.0}
+    if ch[0] in LEGCH:
+        up, lo, paw, par = LEGCH[ch[0]]; y = p[1]
+        wb = cl((y-.8)/.35); wl = cl((.6-y)/.22+.5); wp = cl((.27-y)/.14+.5)
+        return {par: wb, up: (1-wb)*(1-wl), lo: (1-wb)*wl*(1-wp), paw: (1-wb)*wl*wp}
+    d = np.array([np.linalg.norm(p - A(*BONES[j][2])) for j in ch]); a, b = np.argsort(d)[:2]
+    wa, wb = 1/(d[a]**4+1e-6), 1/(d[b]**4+1e-6); return {ch[a]: wa/(wa+wb), ch[b]: wb/(wa+wb)}
+
+_, first, weld = np.unique(np.round(V, 4), axis=0, return_index=True, return_inverse=True); weld = weld.reshape(-1)
+WV = V[first]; N = len(WV); W = np.zeros((N, len(BONES))); cnt = np.zeros(N)
+for oid, (col, ch) in ids.items():
+    for v in np.unique(weld[F[src == oid]]):
+        for j, w in chain_w(WV[v], ch).items(): W[v, j] += w
+        cnt[v] += 1
+W /= cnt[:, None]
+E0 = weld[F][:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2); E0 = np.vstack([E0, E0[:, ::-1]])
+for _ in range(4):
+    acc = np.zeros_like(W); deg = np.zeros(N); np.add.at(acc, E0[:, 0], W[E0[:, 1]]); np.add.at(deg, E0[:, 0], 1)
+    W = .5*W + .5*acc/np.maximum(deg, 1)[:, None]
+
+def top4(w):
+    j = np.argsort(w)[::-1][:4]; v = w[j]/w[j].sum(); return [(int(a), float(b)) for a, b in zip(j, v)]
+def finish(V_, F_, col, weights):
+    m = P.mesh(V_, F_); n = len(V_); J = np.zeros((n, 4), int); Q = np.zeros((n, 4))
+    for i in range(n):
+        for k, (j, w) in enumerate(weights(i)): J[i, k] = j; Q[i, k] = w
+    m["joints"], m["weights"] = J, Q
+    if isinstance(col, str): return P.paint(m, col)
+    m["col"] = np.array([P.rgb(c) for c in col]); return m
+
+studs = []
+for oid, (col, ch) in ids.items():
+    f = F[src == oid]
+    if not len(f): continue
+    used, inv = np.unique(f, return_inverse=True); studs.append(finish(V[used], inv.reshape(-1, 3), col, lambda i: top4(W[weld[used[i]]])))
+
+whole = U; flat = []; NFLOAT = [0]
+def add(s, col, bone=None, dst=None, follow=False, render=None):
+    """bone: rigid to that bone. None: rigid with the body surface it is rooted on. follow=True: every vertex copies the
+    weights of its nearest body vertex (long pieces lying along the body, e.g. scarf, light wire)."""
+    global whole
+    if len(s) == 3: col = s[2]; s = s[:2]
+    x = M(s); assert (x ^ whole).volume() > 1e-7, "floating piece at %s" % s[0].mean(0).round(2)
+    whole = whole + x
+    if bone: w = [(BI[bone], 1.0)]; fn = lambda i: w
+    elif follow:
+        near = np.linalg.norm(s[0][:, None] - WV[None], axis=2).argmin(1); fn = lambda i: top4(W[near[i]])
+    else:
+        d = np.linalg.norm(s[0][:, None] - WV[None], axis=2); w = top4(W[d.min(0).argsort()[:6]].mean(0)); fn = lambda i: w
+    if render is not None: s, col = render[:2], render[2]
+    (studs if dst is None else dst).append(finish(s[0], s[1], col, fn))
+
+def crystal(base, tip, r, bone=None, cols=None):
+    cols = cols or candy()
+    b, t = A(*base), A(*tip); d = t-b; u = np.cross(d, A(0, 1, 0) if abs(d[1]) < .9*np.linalg.norm(d) else A(1, 0, 0))
+    u /= np.linalg.norm(u); v = np.cross(d, u); v /= np.linalg.norm(v); Vc = []
+    for at, rr in ((0, .7), (.58, 1.0)):
+        Vc += [b+d*at+(u*math.cos(k*math.pi/3)+v*math.sin(k*math.pi/3))*r*rr for k in range(6)]
+    Vc.append(t); Fc = [[0, k+1, k] for k in range(1, 5)]
+    for k in range(6):
+        n = (k+1) % 6; Fc += [[k, n, n+6], [k, n+6, k+6], [k+6, n+6, 12]]
+    add(solid(Vc, Fc), [cols[0]]*6+[cols[1]]*6+[cols[2]], bone)
+
+def eye_plate(inner, outer, top_h, bot_h, zb, zf, dome, cols):
+    """Almond eye plate on the face (+Z): 8-point outline from inner to outer corner, flat back at zb, domed front at zf.
+    cols = (front rim, back, front centre) -> radial gradient on the front."""
+    inner, outer = A(*inner), A(*outer); a = outer-inner; L = np.linalg.norm(a); a /= L; b = A(-a[1], a[0])
+    if b[1] < 0: b = -b
+    ring = [(0, 0)] + [(t, top_h*math.sin(math.pi*t**.8)) for t in (.25, .5, .75)] + [(1, 0)] + [(t, -bot_h*math.sin(math.pi*t)) for t in (.75, .5, .25)]
+    P2 = [inner + a*t*L + b*y for t, y in ring]; c2 = sum(P2)/len(P2); n = len(P2)
+    V = [A(p[0], p[1], zf) for p in P2] + [A(p[0], p[1], zb) for p in P2] + [A(c2[0], c2[1], zf+dome), A(c2[0], c2[1], zb)]
+    F = []
+    for k in range(n):
+        j = (k+1) % n; F += [[2*n, k, j], [2*n+1, n+j, n+k], [k, n+k, n+j], [k, n+j, j]]
+    s_ = solid(V, F); return s_[0], s_[1], [cols[0]]*n + [cols[1]]*n + [cols[2], cols[1]]
+
+def peppermint(c, nrm, r, th, n=8):
+    """Peppermint candy disc: manifold solid for the union check + a per-wedge render mesh (hard red/white wedges)."""
+    c = A(*c); nrm = A(*nrm)/np.linalg.norm(nrm); u = np.cross(nrm, A(0, 1, 0) if abs(nrm[1]) < .9 else A(1, 0, 0)); u /= np.linalg.norm(u); v = np.cross(nrm, u)
+    m = 2*n; rim = [u*math.cos(2*math.pi*k/m)*r + v*math.sin(2*math.pi*k/m)*r for k in range(m)]
+    f, b = c+nrm*th, c-nrm*th; V = [f+p*.92 for p in rim] + [b+p for p in rim] + [f+nrm*th*.6, b]; F = []
+    for k in range(m):
+        j = (k+1) % m; F += [[2*m, k, j], [2*m+1, m+j, m+k], [k, m+k, m+j], [k, m+j, j]]
+    Vr, Fr, Cr = [], [], []
+    for w in range(n):
+        ks = [(2*w+t) % m for t in range(3)]; base = len(Vr); col = RED if w % 2 == 0 else WHITE
+        Vr += [f+nrm*th*.6, b] + [f+rim[k]*.92 for k in ks] + [b+rim[k] for k in ks]; Cr += [col]*8
+        Fr += [[base, base+2, base+3], [base, base+3, base+4], [base+1, base+6, base+5], [base+1, base+7, base+6]]
+        for t in range(2): Fr += [[base+2+t, base+5+t, base+6+t], [base+2+t, base+6+t, base+3+t]]
+    sv = solid(V, F); Vr = np.array(Vr); Fr = np.array(Fr)
+    fn_ = np.cross(Vr[Fr[:, 1]]-Vr[Fr[:, 0]], Vr[Fr[:, 2]]-Vr[Fr[:, 0]]); out_ = Vr[Fr].mean(1)-c
+    bad = (fn_*out_).sum(1) < 0; Fr[bad] = Fr[bad][:, [0, 2, 1]]
+    return sv, (Vr, Fr, Cr)
+
+def blade(base, tip, w, bone=None):
+    """Cheap 8-tri blade for secondary spines: dark-red root, bright tip."""
+    s = spike(base, tip, w, w*.42); c_ = candy(); add(s, [c_[0], c_[1], c_[1], c_[1], c_[1], c_[2]], bone)
+
+# ---------------- jaw + face
+add(loft([((0, 1.62, .62), .31, .11), ((0, 1.55, .96), .28, .09), ((0, 1.53, 1.36), .19, .075)]), HIDE2, "Jaw")
+add(loft([((0, 1.49, .72), .2, .055), ((0, 1.46, 1.33), .13, .045)]), RED2, "Jaw")                                    # tongue
+add(loft([((0, 2.03, 1.0), .09, .05), ((0, 1.92, 1.4), .13, .05)]), RED, "Head")                                      # nose plate
+for s in (1, -1):
+    for x, z, ln, r in ((.16, 1.37, .2, .055), (.075, 1.41, .09, .035), (.22, 1.17, .11, .042), (.25, .99, .09, .038)):
+        add(spike((s*x, 1.73, z), (s*(x+.012), 1.69-ln, z+.01), r), WHITE, "Head")
+    for x, z in ((.1, 1.34), (.2, 1.08)):
+        add(spike((s*x, 1.57, z), (s*x, 1.72, z+.01), .042), WHITE, "Jaw")
+    add(loft([((s*.085, 1.875, 1.425), .042, .018), ((s*.1, 1.875, 1.465), .03, .014)]), "#2a1206", "Head")        # nostril
+    # eye: dark socket -> glowing red iris (dark rim, hot centre) -> slit pupil of white-hot fire -> highlight
+    ein, eout = A(s*.13, 2.0), A(s*.4, 2.11); ec = (ein+eout)/2; ea = (eout-ein)/np.linalg.norm(eout-ein)
+    add(eye_plate(ec+(ein-ec)*1.28, ec+(eout-ec)*1.22, .095, .075, .95, 1.072, 0, ["#2a1206"]*3), "dummy", "Head")
+    add(eye_plate(ein, eout, .068, .056, 1.0, 1.088, .022, ["#08a85a", "#05663a", "#8dffcf"]), "dummy", "Head", flat)
+    eb = A(-ea[1], ea[0]) * (1 if ea[0]*s > 0 else -1); eb = eb if eb[1] > 0 else -eb; pc = ec
+    add(eye_plate(pc-eb*.058, pc+eb*.058, .02, .02, 1.04, 1.106, .01, ["#eafff4", "#eafff4", "#ffffff"]), "dummy", "Head", flat)
+    hl = ec + (eout-ec)*.42 + eb*.03
+    add(spike((hl[0], hl[1], 1.07), (hl[0], hl[1], 1.13), .02, .02), WHITE, "Head", flat)
+    add(loft([((s*.03, 2.14, 1.09), .075, .05), ((s*.23, 2.225, 1.1), .1, .062), ((s*.5, 2.33, .93), .07, .05)]), WHITE, "Head")    # angry icing brow
+    # candy-cane horns: alternating red/white segments, sweep out-up-back then hook forward
+    hp = [A(s*.36, 2.06, .5), A(s*.58, 2.24, .4), A(s*.78, 2.44, .3), A(s*.9, 2.64, .26), A(s*.92, 2.76, .34), A(s*.86, 2.83, .44)]
+    hr = [.15, .13, .11, .09, .07, .05]
+    pts = []; rs = []
+    for k in range(len(hp)-1):
+        for f in ((0, .5) if k < 3 else (0,)): pts.append(hp[k]*(1-f)+hp[k+1]*f); rs.append(hr[k]*(1-f)+hr[k+1]*f)
+    pts.append(hp[-1]); rs.append(hr[-1])
+    for k in range(len(pts)-1):
+        add(loft([(pts[k], rs[k], rs[k]), (pts[k+1]+(pts[k+1]-pts[k])*.06, rs[k+1], rs[k+1])], .4), WHITE if k % 2 == 0 else GREEN, "Head")
+    # crystal mane: long red candy blades fanning from the cheeks/neck
+    for ang, ln, r, y in ((30, .82, .12, 2.0), (2, .9, .13, 1.84), (-28, .76, .115, 1.68), (-55, .56, .095, 1.54)):
+        a = math.radians(ang); b = A(s*.3, y, .44)
+        crystal(b, b + A(s*math.cos(a), math.sin(a), -.55)*ln, r, "Head")
+
+# ---------------- icing cap with drips + cherry (Head), icing collar, gumdrop buttons
+add(loft([((0, 2.28, .34), .3, .07), ((0, 2.35, .6), .47, .08), ((0, 2.31, .9), .41, .07)], .45), WHITE, "Head")
+for x, ln in ((-.33, .1), (-.14, .16), (.1, .09), (.3, .14)):
+    add(loft([((x, 2.33, .9), .055, .04), ((x, 2.33-ln*.6, .93), .05, .04), ((x, 2.33-ln, .935), .035, .03)], .45), WHITE, "Head")
+for sd in (1, -1):
+    add(loft([((sd*.42, 2.31, .5), .04, .06), ((sd*.47, 2.2, .52), .035, .05), ((sd*.49, 2.12, .53), .025, .035)], .45), WHITE, "Head")
+ch = A(.06, 2.5, .62)
+add(loft([(ch+A(0, -.1, 0), .06, .06), (ch+A(0, -.04, 0), .11, .11), (ch+A(0, .05, 0), .1, .1), (ch+A(0, .09, 0), .05, .05)], .4), RED, "Head")
+add(loft([(ch+A(0, .06, 0), .018, .018), (ch+A(.04, .17, -.03), .016, .016), (ch+A(.1, .23, -.07), .014, .014)], .4), "#4a7a1f", "Head")
+NECK_A, NECK_B = A(0, 1.32, .3), A(0, 1.68, .5)
+def neckpt(f): return NECK_A*(1-f)+NECK_B*f
+add(loft([(neckpt(.2), .47, .41), (neckpt(.3), .48, .42)], .4), WHITE, follow=True)
+for (y, z), c_ in zip(((1.36, .5), (1.1, .52), (.86, .5)), ("#e8233f", "#34c46e", "#ffc21f")):
+    add(loft([((0, y, z-.04), .1, .1), ((0, y, z+.07), .115, .11), ((0, y+.01, z+.14), .07, .065)], .45), c_, "Chest")
+
+# ---------------- armour: red pauldrons, white fur cuffs, claws
+for nm, sx, z, i in LEGS:
+    x = .66*sx; front = nm[0] == "F"; top = 1.06 if front else .98; r = 1.0 if front else .93
+    add(loft([((x*.9, top+.13, z), .21, .21), ((x*1.15, top-.02, z), .23, .3), ((x*1.18, top-.25, z), .13, .2)], .4), CRUMB)
+    sv, rm = peppermint((sx*1.0, top-.04, z), (sx, 0, 0), .21 if front else .18, .045); add(sv, None, render=rm)
+    add(loft([((x*1.2, top-.22, z), .14, .2), ((x*1.22, top-.3, z), .13, .19)], .4), WHITE)                            # fur trim
+    add(loft([((x, .27, z+.1), .3*r, .3*r), ((x, .38, z+.08), .29*r, .29*r)], .4), WHITE, nm+"_Paw")                    # fur cuff
+    if front: crystal((x*1.18, top, z), (x*1.6, top+.55, z-.3), .13)
+    else: blade((x*1.18, top, z), (x*1.5, top+.36, z-.34), .1)
+    for dx in (-.19, 0, .19):
+        add(loft([((x+dx, .1, z+.34), .085, .1), ((x+dx, .08, z+.5), .075, .08), ((x+dx, .02, z+.62), .025, .025)], .4), WHITE, nm+"_Paw")
+# spine: centre crystals + paired side blades
+for p, h, r in (((0, 1.9, .2), .62, .13), ((0, 1.62, -.04), .9, .17), ((0, 1.34, -.34), .74, .155), ((0, 1.3, -.7), .58, .13), ((0, 1.1, -1.0), .4, .1)):
+    crystal((0, p[1]-.18, p[2]+.05), (0, p[1]+h*.9, p[2]-h*.55), r)
+    for sd in (1, -1): blade((sd*.12, p[1]-.2, p[2]-.08), (sd*(.16+h*.36), p[1]+h*.36, p[2]-h*.5), r*.7)
+for p in ((0, .72, -1.3), (0, .72, -1.78)):
+    blade((0, p[1]-.1, p[2]), (0, p[1]+.3, p[2]-.16), .07)
+
+# ---------------- tail: fur band + gold star tip + string lights spiralling down the tail
+add(loft([((0, 1.16, -2.08), .17, .16), ((0, 1.3, -2.06), .16, .15)], .4), WHITE, "Tail4")
+add(loft([((0, 1.4, -1.98), .06, .06), ((0, 1.56, -1.98), .07, .07)], .4), WHITE, "Tail4")                             # wheel stem
+sv, rm = peppermint((0, 1.72, -1.98), (1, 0, 0), .3, .07, 10); add(sv, None, "Tail4", render=rm)
+
+# ---------------- style pipeline
+def join(ms):
+    r = P.join(ms); r["joints"] = np.vstack([m["joints"] for m in ms]); r["weights"] = np.vstack([m["weights"] for m in ms]); return r
+body_m = join(studs); body_m = P.facet_shade(body_m, .06, seed=7); H = 2.9
+body_m = P.stud_uv(body_m, .03*H); body_m = P.soften_facets(body_m, .2); body_m = P.bake_light(body_m, sky=.22, ground=.14)
+glow = P.soften_facets(join(flat), .2)
+static = os.path.join(out, "_s.glb"); final = os.path.join(out, "gingerbread_kaiju_%s.glb" % VER)
+glbio.write_glb(static, [(body_m, "studs"), (glow, "flat")], os.path.join(ROOT, "textures", "studs.png"))
+
+# ---------------- clips
+def q(rx=0, ry=0, rz=0):
+    def one(i, d):
+        a = math.radians(d)/2; v = [0, 0, 0, math.cos(a)]; v[i] = math.sin(a); return v
+    def mul(a, b): return [a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+                           a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]]
+    return mul(mul(one(2, rz), one(1, ry)), one(0, rx))
+def clip(n, fn):
+    frames = [fn(i/n) for i in range(n+1)]; tr = []
+    for name in frames[0]:
+        j = BI[name[0]]; kind = name[1]; vals = [f[name] for f in frames]
+        if kind == "r": tr.append((j, "rotation", [q(*v) for v in vals]))
+        elif kind == "t":
+            rest = A(*BONES[j][2]) - (A(*BONES[BONES[j][1]][2]) if BONES[j][1] >= 0 else 0)
+            tr.append((j, "translation", [rest + A(0, v, 0) for v in vals]))
+        else: tr.append((j, "scale", [[v]*3 for v in vals]))
+    return dict(fps=30, n=n+1, tracks=tr)
+S = lambda t, k=1, ph=0: math.sin(2*math.pi*k*t + ph) if ph else math.sin(2*math.pi*k*(t % 1))
+def tail(t, a, k=1): return {("Tail%d" % i, "r"): (0, a*S(t, k, -.7*i), 0) for i in range(1, 5)}
+def idle(t):
+    t = t % 1; d = {("Hips", "t"): .015+.012*S(t, 2), ("Chest", "r"): (1.5*S(t), 0, 0), ("Neck", "r"): (2*S(t, 1, -.6), 0, 0),
+                    ("Head", "r"): (0, 5*S(t), 2*S(t, 1, 1.2)), ("Jaw", "r"): (3+3*S(t, 2), 0, 0)}
+    d.update(tail(t, 8)); return d
+def move(t):
+    t = t % 1; d = {("Hips", "t"): .06+.03*math.cos(4*math.pi*t), ("Chest", "r"): (2*S(t, 2), 0, 1.5*S(t)), ("Head", "r"): (-2*S(t, 2), 0, -3*S(t))}
+    for nm, ph in (("FL", 0), ("BR", 0), ("FR", .5), ("BL", .5)):
+        a = 2*math.pi*(t+ph); d[(nm+"_Up", "r")] = (-20*math.sin(a), 0, 0); d[(nm+"_Low", "r")] = (24*max(0, math.cos(a)), 0, 0); d[(nm+"_Paw", "r")] = (20*math.sin(a)-24*max(0, math.cos(a))-8*max(0, math.cos(a))**2, 0, 0)   # sole stays level, toes lift on swing
+    d.update(tail(t, 11)); return d
+def bump(t, c, w): return math.exp(-((t-c)/w)**2)
+def roar(t):
+    env = math.sin(math.pi*t)**2; open_ = bump(t, .55, .2)*env**.2; wind = bump(t, .22, .1)*env**.2
+    d = {("Neck", "r"): (8*wind-14*open_, 0, 0), ("Head", "r"): (8*wind-16*open_, 0, 2.5*math.sin(t*90)*open_), ("Jaw", "r"): (32*open_, 0, 0),
+         ("Chest", "r"): (3*wind-5*open_, 0, 0), ("Hips", "t"): .03*wind}
+    for nm in ("FL", "FR"): d[(nm+"_Up", "r")] = (-6*open_, 0, 0)
+    d.update({k: (v[0], v[1]*env, v[2]) for k, v in tail(t, 14, 2).items()}); return d
+def grow(t):
+    keys = [(0, 1), (.2, .86), (.55, 1.25), (.78, .96), (1, 1)]
+    for (a, x), (b, y) in zip(keys, keys[1:]):
+        if a <= t <= b: s = x+(y-x)*(1-math.cos(math.pi*(t-a)/(b-a)))/2
+    return {("Root", "s"): s, ("Head", "r"): (-10*bump(t, .55, .12), 0, 0), ("Jaw", "r"): (20*bump(t, .58, .12), 0, 0)}
+clips = {"Idle": clip(96, idle), "Move": clip(30, move), "Roar": clip(60, roar), "Grow": clip(36, grow)}
+for n_ in ("Roar", "Grow"):
+    for _, _, vals in clips[n_]["tracks"]: vals[-1] = vals[0]
+rigkit.add_rig(static, final, BONES, clips); os.remove(static)
+quick_render.render(glbio.read_meshes(final), 420).save(os.path.join(out, "gingerbread_%s_sheet.png" % VER))
+r = validate_glb.check(final, BUDGET, list(clips)); print(r["ok"], r["tris"], r["bones"], r["problems"], r["bounds"])
+
+----- END FILE: make_gingerbread_kaiju.py -----
+
+----- BEGIN FILE: pose_check.py -----
+"""Skin a GLB at clip frames (CPU LBS) and render; report max stretch of welded-together vertices."""
+import sys, os, json, numpy as np
+V = sys.argv[1]; sys.path.insert(0, os.path.join(V, "studio_tools"))
+import glbio, quick_render
+path, outpng = sys.argv[2], sys.argv[3]
+g, b = glbio.read_glb(path); acc = lambda i: np.asarray(glbio.accessor(g, b, i), float)
+skin = g["skins"][0]; joints = skin["joints"]; IBM = acc(skin["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
+par = {}
+for i, n in enumerate(g["nodes"]):
+    for c in n.get("children", []): par[c] = i
+def qm(q):
+    x, y, z, w = q; return np.array([[1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)], [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)], [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
+def pose(anim, f):
+    T = {j: dict(t=np.array(g["nodes"][j].get("translation", [0, 0, 0]), float), r=[0, 0, 0, 1], s=1.0) for j in joints}
+    for ch in anim["channels"]:
+        s = anim["samplers"][ch["sampler"]]; out = acc(s["output"]); k = min(int(f*(len(out)-1)), len(out)-1); n = ch["target"]["node"]; p = ch["target"]["path"]
+        if p == "translation": T[n]["t"] = out[k]
+        elif p == "rotation": T[n]["r"] = out[k]
+        else: T[n]["s"] = out[k][0]
+    Wm = {}
+    def world(j):
+        if j in Wm: return Wm[j]
+        L = np.eye(4); L[:3, :3] = qm(T[j]["r"])*T[j]["s"]; L[:3, 3] = T[j]["t"]
+        Wm[j] = (world(par[j]) @ L) if par.get(j) in T else L; return Wm[j]
+    return np.array([world(j) @ IBM[i] for i, j in enumerate(joints)])
+prim_meshes = glbio.read_meshes(path)
+prims = g["meshes"][0]["primitives"]
+J = [acc(p["attributes"]["JOINTS_0"]).astype(int) for p in prims]; Wt = [acc(p["attributes"]["WEIGHTS_0"]) for p in prims]
+anims = {a["name"]: a for a in g["animations"]}
+views = {}; worst = {}
+for name, f in [("Move", k/12) for k in range(12)] + [("Roar", k/10) for k in range(10)] + [("Idle", .3)]:
+    Mx = pose(anims[name], f); ms = []
+    for m, j, w in zip(prim_meshes, J, Wt):
+        S = np.einsum("nk,nkab->nab", w, Mx[j]); p = np.einsum("nab,nb->na", S[:, :3, :3], m["pos"]) + S[:, :3, 3]
+        n = np.einsum("nab,nb->na", S[:, :3, :3], m["nrm"]); mm = dict(m); mm["pos"] = p; mm["nrm"] = n/np.linalg.norm(n, axis=1, keepdims=True); ms.append(mm)
+    # seam check: vertices sharing a rest position must stay together
+    allr = np.vstack([m["pos"] for m in prim_meshes]); allp = np.vstack([m["pos"] for m in ms])
+    _, inv = np.unique(np.round(allr, 4), axis=0, return_inverse=True); inv = inv.reshape(-1)
+    c = np.zeros((inv.max()+1, 3)); np.add.at(c, inv, allp); cnt = np.bincount(inv); c /= cnt[:, None]
+    worst["%s@%.2f" % (name, f)] = float(np.linalg.norm(allp - c[inv], axis=1).max()); views["%s %.2f" % (name, f)] = ms
+print({k: round(v, 4) for k, v in worst.items()}, "min y per pose:", {k: round(float(np.vstack([m["pos"] for m in v])[:, 1].min()), 3) for k, v in views.items()})
+from PIL import Image
+ims = [quick_render.render(v, 380, views={"3/4": (35, 10)}) for v in views.values()]
+W_ = sum(i.width for i in ims); out = Image.new("RGB", (W_, ims[0].height)); x = 0
+for i in ims: out.paste(i, (x, 0)); x += i.width
+out.save(outpng)
+
+----- END FILE: pose_check.py -----
+
+----- BEGIN FILE: face.py -----
+import sys, numpy as np; sys.path.insert(0, sys.argv[1] + '/studio_tools')
+import glbio, quick_render
+from PIL import Image
+ms = glbio.read_meshes(sys.argv[2]); head = []
+for m in ms:
+    T = m['pos'][m['idx']]; keep = (T[:, :, 1].min(1) > 1.55) & (T[:, :, 2].min(1) > 0.55) & (np.abs(T[:, :, 0]).max(1) < .7)
+    used, inv = np.unique(m['idx'][keep], return_inverse=True); mm = {k: m[k][used] for k in ('pos', 'nrm', 'col')}; mm['idx'] = inv.reshape(-1, 3); mm['mat'] = m['mat']; head.append(mm)
+ims = [quick_render.render(head, 700, views={k: v}) for k, v in (('front', (0, 5)), ('3/4', (30, 8)))]
+out = Image.new('RGB', (1400, 700)); out.paste(ims[0], (0, 0)); out.paste(ims[1], (700, 0)); out.save(sys.argv[3])
+
+----- END FILE: face.py -----
+
+----- BEGIN FILE: index.html -----
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script></head>
+<body><script type="module">
+import * as THREE from 'three'; import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const q=new URLSearchParams(location.search), S=+q.get('s')||2048, yaw=+(q.get('yaw')??-38), pitch=+(q.get('pitch')??10);
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true}); r.setPixelRatio(1); r.setSize(S,S);
+r.setClearColor(0,0); r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.NoToneMapping; document.body.appendChild(r.domElement);
+const sc=new THREE.Scene();
+sc.add(new THREE.HemisphereLight(0xffffff,0x7a6a80,1.7));
+const k=new THREE.DirectionalLight(0xfff6ee,2.3); k.position.set(-2,4,5); sc.add(k);
+const f=new THREE.DirectionalLight(0xdfe8ff,.55); f.position.set(4,2,2); sc.add(f);
+const rim=new THREE.DirectionalLight(0xffffff,.7); rim.position.set(1,3,-5); sc.add(rim);
+new GLTFLoader().load('model.glb',g=>{
+  const m=g.scene; sc.add(m); m.updateMatrixWorld(true);
+  m.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; const mats=Array.isArray(o.material)?o.material:[o.material];
+    mats.forEach((x,i)=>{ if(x.map){x.map.anisotropy=16; x.roughness=Math.max(x.roughness,.85); x.metalness=0;} else { const nb=new THREE.MeshBasicMaterial({vertexColors:true}); if(Array.isArray(o.material)) o.material[i]=nb; else o.material=nb; } }); } });
+  const b=new THREE.Box3().setFromObject(m), c=b.getCenter(new THREE.Vector3()), sz=b.getSize(new THREE.Vector3());
+  const R=sz.length()*.5, fov=24, cam=new THREE.PerspectiveCamera(fov,1,.1,100);
+  const d=R/Math.sin(THREE.MathUtils.degToRad(fov/2))*0.93, a=THREE.MathUtils.degToRad(yaw), p=THREE.MathUtils.degToRad(pitch);
+  cam.position.set(c.x+d*Math.sin(a)*Math.cos(p), c.y+d*Math.sin(p), c.z+d*Math.cos(a)*Math.cos(p)); cam.lookAt(c);
+  r.render(sc,cam); document.title='done';
+},undefined,e=>{document.title='err '+e});
+</script></body></html>
+
+----- END FILE: index.html -----
+
+----- BEGIN FILE: shot.js -----
+const {chromium}=require('playwright');
+(async()=>{const b=await chromium.launch({args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+const p=await b.newPage({viewport:{width:+process.argv[3],height:+process.argv[3]}});
+p.on('console',m=>console.log('console',m.text())); p.on('pageerror',e=>console.log('err',e.message));
+await p.goto('http://localhost:8765/index.html?'+process.argv[2]); await p.waitForFunction(()=>document.title,{timeout:120000});
+console.log(await p.title()); await p.locator('canvas').screenshot({path:process.argv[4],omitBackground:true}); await b.close();})();
+
+----- END FILE: shot.js -----
+
+----- BEGIN SNIPPET: final_render_postprocess.py (run in $SCRATCH/render after shot.js) -----
+from PIL import Image
+for n in ('hero','front'):
+    im=Image.open(f'raw_{n}.png').convert('RGBA'); im=im.crop(im.getchannel('A').getbbox())
+    side=int(max(im.size)*1.12); out=Image.new('RGBA',(side,side),(0,0,0,0)); out.paste(im,((side-im.width)//2,(side-im.height)//2),im)
+    out.resize((2048,2048),Image.LANCZOS).save(f'<DELIVERABLE_DIR>/<name>_render_{n}.png')
+----- END SNIPPET -----
+
+----- BEGIN SNIPPET: eyes_before_after.py -----
+from PIL import Image
+a=Image.open('out/v4_face.png').crop((0,100,700,600)); b=Image.open('out/v5_face.png').crop((0,100,700,600)); c=Image.open('out/v5_face.png').crop((700,100,1400,600))
+o=Image.new('RGB',(2100,500),(255,255,255)); o.paste(a,(0,0)); o.paste(b,(700,0)); o.paste(c,(1400,0)); o.save('<DELIVERABLE_DIR>/eyes_before_after.png')
+----- END SNIPPET -----
+
+----- BEGIN COMMAND SEQUENCE (end to end, new session) -----
+SCRATCH=<scratchpad>; mkdir -p $SCRATCH/vault $SCRATCH/work/out $SCRATCH/render
+cd $SCRATCH/vault && unzip -o -q <zip>; VAULT=$SCRATCH/vault/LuFellasVault
+pip install -q manifold3d
+# write make_<name>.py, pose_check.py, face.py into $SCRATCH/work from this appendix
+cd $SCRATCH/work && python3 make_<name>.py $VAULT out v1          # repeat v2, v3 ... after each look
+python3 $VAULT/studio_tools/validate_glb.py out/<name>_vN.glb --budget 5000 --clips Idle,Move,Roar,Grow
+python3 pose_check.py $VAULT out/<name>_vN.glb out/<name>_poses.png
+cd $SCRATCH/render && npm init -y && npm install three@0.160.0     # once
+# write index.html and shot.js from this appendix
+cp $SCRATCH/work/out/<name>_vN.glb model.glb; (python3 -m http.server 8765 >/dev/null 2>&1 &); sleep 1
+node shot.js "s=2600&yaw=-50&pitch=12" 2600 raw_hero.png; node shot.js "s=2600&yaw=-15&pitch=8" 2600 raw_front.png
+python3 final_render_postprocess.py
+python3 $VAULT/studio_tools/build_preview.py <deliv>/<name>.glb <deliv>/<name>_preview.html --title "<Title>" --emoji <e>
+# fix the claude:search meta, then publish_files (new) or publish_files with slug+base_version (revision)
+----- END COMMAND SEQUENCE -----
+
+
+=====================================================================================
+PART 2 - OP POWER-UPS (each one built AND tested on both kaijus; verbatim code below)
+=====================================================================================
+These extend sections 0-8. Same environment, same folders. Copy each file from the PART 2 APPENDIX into the folder named.
+
+-------------------------------------------------------------------------------------
+9. RARITY VARIANTS IN ONE COMMAND (variants.py, in $SCRATCH/work)
+-------------------------------------------------------------------------------------
+python3 variants.py VAULT pet.glb OUT_DIR [golden,shadow,frost,toxic,rainbow]   (no list = all five)
+-> OUT_DIR/<stem>_<variant>.glb. Rig, skin, clips, UVs, studs, triangle count are untouched (only COLOR_0 bytes and the studs
+   material PBR change), so every variant passes validate_glb exactly like the source.
+How it works:
+- Reads the GLB with glbio.read_glb, edits each primitive's COLOR_0 (float32 VEC4, linear, stride 16) IN PLACE in a bytearray.
+  Write back exactly count*16 bytes: convert to float32 BEFORE taking the byte length (float64 nbytes is double and corrupts
+  the buffer). Save with glbio.save_glb(out, g, bytes(b)).
+- Brightness pattern kept: L = sRGB luma; t = clip((L - p2)/(p98 - p2)) ** lift; t remapped onto the variant ramp. This keeps the
+  facet shade, baked light and colour-zone contrast, so the gem look survives every recolour.
+- "flat" primitive (eyes, bulbs, highlights) -> the variant's glow ramp. "studs" material gets the variant (metal, rough).
+- Rainbow: hue = (1 - z_norm)*1.15 + y_norm*.45 (nose to tail plus height), sat .8, value .35 + .65 t.
+Final palettes (approved look):
+  golden : body #5e3c06 #c08a12 #ffd23f #fff8d6, glow #ff7a00->#fff6c8, metal .2 rough .3, lift .55
+           (keep metal low: viewers without an environment map render high metal as muddy brown; lift brightens the dark hide)
+  shadow : body #07040c #24123d #5b2f99 #c9a8ff, glow #ff00cc->#ffd6f7, metal 0 rough .6
+  frost  : body #0a1a38 #2a63b0 #7cc8f2 #f2fcff, glow #00b7ff->#e8fdff, metal .1 rough .35
+  toxic  : body #071406 #1f4d12 #62c22a #e8ffb8, glow #a6ff00->#f7ffd6, metal 0 rough .5
+  rainbow: spectrum body, white glow, metal 0 rough .45
+Check: validate every variant (loop below), then render a lineup (section 11) and look at it once.
+  for f in OUT/*.glb; do python3 VAULT/studio_tools/validate_glb.py $f --budget 5000 --clips Idle,Move,Roar,Grow | head -1; done
+Measured: 8/8 variants PASS (5 Christmas, 3 Gingerbread), tris unchanged (4976 / 4800); qa_all PASS on golden.
+Deliver into <deliverable>/variants/ with <name>_variants_lineup.png.
+
+-------------------------------------------------------------------------------------
+10. ANIMATED RENDERS WITH REAL STUDS (anim.html + animshot.js + frames2anim.py, in $SCRATCH/render)
+-------------------------------------------------------------------------------------
+Static server must run from $SCRATCH/render:  pgrep -f "http.server 8765" >/dev/null || (python3 -m http.server 8765 >/dev/null 2>&1 &); sleep 1
+GLBs must be inside $SCRATCH/render (e.g. var/). Commands:
+  node animshot.js var/pet.glb fr_turn turntable 480 36        # 36 frames, full 360 starting at yaw -50, 18 fps
+  node animshot.js var/pet.glb fr_roar Roar@-35 480            # any clip by name, @yaw optional (default -50), 24 fps, frames = duration*24
+  node animshot.js var/pet.glb fr_grow Grow@-35 480
+  python3 frames2anim.py fr_turn var/pet_turn [bg_hex]          # -> pet_turn.webp (transparent, animated) + pet_turn.gif (on bg, default #1d1b2e)
+anim.html: same lights/material rules as the still renderer (matte studs: roughness >= .85, metalness <= .2; flat -> MeshBasicMaterial
+  vertexColors). THREE.AnimationMixer drives the clip: window.go(yaw, clip, t) sets action.time = t, mixer.update(0), renders.
+  Camera is FIXED for every frame (no jitter): radius = |rest box size|/2 * fit, aim = (cx, cy*1.1, cz), fov 24, pitch 10.
+  fit = .92 normally, 1.2 for Grow (it scales the pet up to 1.25x). animshot.js passes it automatically.
+  window.clipNames / window.clipDur expose the clips; an unknown clip name throws with the list.
+frames2anim.py: WebP keeps alpha (PIL has WebP). GIF: frames composited on the bg colour, quantize 255 colours MEDIANCUT,
+  no dither, disposal 2, loop 0.
+QA: build a strip of 4 frames (e.g. turntable 0/9/18/27, Roar ~0.55 of the clip, Grow ~0.7) on the bg colour and look once.
+Measured: turntable 36 frames ~0.7 MB webp; Roar 48 frames; Grow 29 frames; head lift and open jaw visible mid-roar.
+Deliver into <deliverable>/animations/<name>_{turn,roar,grow}.{webp,gif}.
+
+-------------------------------------------------------------------------------------
+11. VARIANT LINEUP IMAGE (still renderer with a model parameter)
+-------------------------------------------------------------------------------------
+index.html (still renderer) loads q.get('m')||'model.glb', so any GLB in $SCRATCH/render renders without copying:
+  for n in normal golden shadow frost toxic rainbow; do node shot.js "s=900&yaw=-50&pitch=12&m=var/<stem>_$n.glb" 900 var/r_$n.png; done
+  (copy the original as var/<stem>_normal.glb first). Then lineup.py: crop each to its alpha box, pad 1.08, 600x600 tiles, 3x2
+  grid on transparent 1800x1200.
+
+-------------------------------------------------------------------------------------
+12. ONE-COMMAND QA WITH A VERDICT (qa_all.py, in $SCRATCH/work next to pose_check.py)
+-------------------------------------------------------------------------------------
+python3 qa_all.py VAULT pet.glb [--budget 5000] [--clips Idle,Move,Roar,Grow] [--height 2.6,3.0] [--json report.json] [--compare original.glb]
+Runs validate_glb.check, pose_check.py (23 skinned poses), style_check on the studs primitive (adds TEXCOORD_0), bounds and height.
+Gates: validate, budget, seams_closed (gap == 0), no_ground_sink (lowest >= -0.03), height in range, facet, soft, studs_even.
+Prints one line: VERDICT, tris, height, seam, lowest (+ worst pose), facet, soft, stud CV; prints "FAIL gate: x" for each failure;
+--compare prints the original's numbers on a second line; exit code 0 = PASS, 1 = FAIL (usable in loops).
+Measured: Christmas v2 PASS (4976, h 2.936, seam 0, lowest -0.021, facet .047, soft 6.82, studCV .070; original 4986, 2.788, 0, -0.029,
+.050, 6.44, .091). Gingerbread PASS (4800, 2.883, 0, -0.021, .082, 6.84, .071). Golden variant PASS. A forced --budget 4000
+--height 2.0,2.5 run correctly FAILs validate, budget and height with exit 1.
+Use it as the single final check (replaces running 5.1, 5.2 and section 4 by hand) and quote its line in the report.
+
+-------------------------------------------------------------------------------------
+13. OP DELIVERY CHECKLIST (what a complete delivery now contains)
+-------------------------------------------------------------------------------------
+<deliverable>/<name>.glb, <name>_sheet.png, <name>_render_hero.png, <name>_render_front.png, <name>_preview.html (artifact),
+<deliverable>/variants/*.glb + <name>_variants_lineup.png, <deliverable>/animations/<name>_turn/roar/grow .webp + .gif,
+build script + pose_check.py + qa_all.py + variants.py, iterations/, and the qa_all line in the report.
+Send to the user (SendUserFile, display render): hero render, variants lineup, one turntable GIF.
+
+=====================================================================================
+PART 2 APPENDIX - VERBATIM FILES (the still-renderer index.html below SUPERSEDES the one in the first appendix)
+=====================================================================================
+
+----- BEGIN FILE: variants.py -----
+#!/usr/bin/env python3
+"""variants.py - rarity recolours of a finished stud-style pet GLB in one command (rig, clips, UVs, studs untouched).
+python3 variants.py VAULT_DIR pet.glb OUT_DIR [golden,shadow,rainbow,frost,toxic]
+Writes OUT_DIR/<stem>_<variant>.glb. Works on the baked vertex colours (COLOR_0, linear float VEC4): the per-vertex
+brightness pattern (facet shade, baked light, colour zones) is kept and remapped onto the variant palette, so the cut-gem
+look survives. The "flat" primitive (eyes, glow, bulbs) gets the variant's glow colour; textured "studs" get variant PBR.
+"""
+import sys, os, numpy as np
+sys.path.insert(0, os.path.join(os.path.abspath(sys.argv[1]), "studio_tools"))
+import glbio
+
+def lin(h):
+    c = np.array([int(h[i:i+2], 16)/255 for i in (1, 3, 5)]); return np.where(c <= .04045, c/12.92, ((c+.055)/1.055)**2.4)
+def to_srgb(c): c = np.clip(c, 0, 1); return np.where(c <= .0031308, c*12.92, 1.055*c**(1/2.4)-.055)
+def to_lin(c): c = np.clip(c, 0, 1); return np.where(c <= .04045, c/12.92, ((c+.055)/1.055)**2.4)
+def ramp(t, stops):
+    """t (N,) in 0..1 -> linear colours from hex stops spread evenly."""
+    S = np.array([lin(h) for h in stops]); x = np.clip(t, 0, 1)*(len(S)-1); i = np.minimum(x.astype(int), len(S)-2); f = (x-i)[:, None]
+    return S[i]*(1-f) + S[i+1]*f
+def hsv2rgb(h, s, v):
+    i = np.floor(h*6).astype(int) % 6; f = h*6-np.floor(h*6); p, q, t = v*(1-s), v*(1-f*s), v*(1-(1-f)*s)
+    return np.select([i[:, None] == k for k in range(6)],
+                     [np.c_[v, t, p], np.c_[q, v, p], np.c_[p, v, t], np.c_[p, q, v], np.c_[t, p, v], np.c_[v, p, q]])
+
+VARIANTS = {   # body ramp dark -> light, glow ramp for flat parts, studs material (metal, rough)
+    "golden":  dict(body=["#5e3c06", "#c08a12", "#ffd23f", "#fff8d6"], glow=["#ff7a00", "#fff6c8"], pbr=(.2, .3), lift=.55),
+    "shadow":  dict(body=["#07040c", "#24123d", "#5b2f99", "#c9a8ff"], glow=["#ff00cc", "#ffd6f7"], pbr=(0, .6)),
+    "frost":   dict(body=["#0a1a38", "#2a63b0", "#7cc8f2", "#f2fcff"], glow=["#00b7ff", "#e8fdff"], pbr=(.1, .35)),
+    "toxic":   dict(body=["#071406", "#1f4d12", "#62c22a", "#e8ffb8"], glow=["#a6ff00", "#f7ffd6"], pbr=(0, .5)),
+    "rainbow": dict(body=None, glow=["#ffffff", "#ffffff"], pbr=(0, .45)),
+}
+
+def make(src, out, name):
+    g, b = glbio.read_glb(src); b = bytearray(b); spec = VARIANTS[name]
+    prims = g["meshes"][0]["primitives"]; allpos = np.vstack([glbio.accessor(g, bytes(b), p["attributes"]["POSITION"]) for p in prims])
+    lo, hi = allpos.min(0), allpos.max(0)
+    for p in prims:
+        ai = p["attributes"].get("COLOR_0")
+        if ai is None: continue
+        a = g["accessors"][ai]; v = g["bufferViews"][a["bufferView"]]; off = v.get("byteOffset", 0)+a.get("byteOffset", 0)
+        assert a["componentType"] == 5126 and a["type"] == "VEC4" and v.get("byteStride", 16) == 16, "expects float VEC4 colours"
+        col = np.frombuffer(bytes(b), np.float32, a["count"]*4, off).reshape(-1, 4).astype(float)
+        srgb = to_srgb(col[:, :3]); L = srgb @ np.array([.299, .587, .114])
+        lo_, hi_ = np.percentile(L, 2), np.percentile(L, 98); t = np.clip((L-lo_)/max(hi_-lo_, 1e-6), 0, 1) ** spec.get("lift", 1.0)
+        flat = g["materials"][p["material"]]["name"] != "studs"
+        if flat: new = ramp(t, spec["glow"])
+        elif spec["body"] is None:      # rainbow: hue sweeps nose->tail and up the body, value from the original brightness
+            pos = glbio.accessor(g, bytes(b), p["attributes"]["POSITION"]); u = (pos-lo)/np.maximum(hi-lo, 1e-6)
+            h = (1-u[:, 2])*1.15 + u[:, 1]*.45; new = to_lin(hsv2rgb(h % 1, np.full(len(h), .8), .35+.65*t))
+        else: new = ramp(t, spec["body"])
+        col[:, :3] = new; raw = col.astype(np.float32).tobytes(); assert len(raw) == a["count"]*16; b[off:off+len(raw)] = raw
+    for m in g["materials"]:
+        if m["name"] == "studs": m["pbrMetallicRoughness"]["metallicFactor"], m["pbrMetallicRoughness"]["roughnessFactor"] = spec["pbr"]
+    g["nodes"][0]["name"] = g["nodes"][0].get("name", "Pet") + "_" + name
+    glbio.save_glb(out, g, bytes(b)); return out
+
+if __name__ == "__main__":
+    src, od = sys.argv[2], sys.argv[3]; os.makedirs(od, exist_ok=True)
+    names = sys.argv[4].split(",") if len(sys.argv) > 4 else list(VARIANTS)
+    stem = os.path.splitext(os.path.basename(src))[0]
+    for n in names: print("wrote", make(src, os.path.join(od, "%s_%s.glb" % (stem, n)), n))
+
+----- END FILE: variants.py -----
+
+----- BEGIN FILE: qa_all.py -----
+#!/usr/bin/env python3
+"""qa_all.py - every check in one run, one PASS/FAIL verdict, JSON report.
+python3 qa_all.py VAULT_DIR pet.glb [--budget 5000] [--clips Idle,Move,Roar,Grow] [--json out.json] [--compare original.glb]
+Gates: validate_glb ok; tris <= budget; seam gap == 0 in every checked pose; lowest point >= -0.03 in every checked pose;
+height 2.6..3.0 (kaiju scale); style_check facet_ok, soft_ok, stud_even. Needs pose_check.py next to this file."""
+import sys, os, json, ast, argparse, subprocess, tempfile, numpy as np
+ap = argparse.ArgumentParser(); ap.add_argument("vault"); ap.add_argument("glb"); ap.add_argument("--budget", type=int, default=5000)
+ap.add_argument("--clips", default="Idle,Move,Roar,Grow"); ap.add_argument("--json"); ap.add_argument("--compare")
+ap.add_argument("--height", default="2.6,3.0"); a = ap.parse_args()
+V = os.path.abspath(a.vault); sys.path.insert(0, os.path.join(V, "studio_tools")); HERE = os.path.dirname(os.path.abspath(__file__))
+import glbio, validate_glb, polish as P
+
+def style(path):
+    g, b = glbio.read_glb(path); pr = g["meshes"][0]["primitives"][0]; m = glbio.read_meshes(path)[0]
+    m = {k: np.asarray(m[k]) for k in ("pos", "nrm", "col", "idx")}; m["uv"] = np.asarray(glbio.accessor(g, b, pr["attributes"]["TEXCOORD_0"]), float)
+    r = P.style_check(m, a.budget, json.load(open(os.path.join(V, "style", "style_profile.json"))))
+    return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in r.items()}
+
+def poses(path):
+    png = os.path.join(tempfile.mkdtemp(), "poses.png")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "pose_check.py"), V, path, png], capture_output=True, text=True, check=True).stdout
+    gaps, lows = out.strip().split(" min y per pose: "); gaps, lows = ast.literal_eval(gaps), ast.literal_eval(lows)
+    return dict(max_seam_gap=max(gaps.values()), lowest=min(lows.values()), worst_pose=min(lows, key=lows.get), frames=len(gaps), sheet=png)
+
+def report(path):
+    v = validate_glb.check(path, a.budget, a.clips.split(","))
+    allp = np.vstack([m["pos"] for m in glbio.read_meshes(path)])
+    return dict(file=path, validate_ok=v["ok"], problems=v["problems"], tris=v["tris"], bones=v["bones"],
+                bounds=dict(min=allp.min(0).round(3).tolist(), max=allp.max(0).round(3).tolist()), height=round(float(allp[:, 1].max()), 3),
+                style=style(path), pose=poses(path))
+
+r = report(a.glb); hlo, hhi = map(float, a.height.split(","))
+gates = {"validate": r["validate_ok"], "budget": r["tris"] <= a.budget, "seams_closed": r["pose"]["max_seam_gap"] == 0.0,
+         "no_ground_sink": r["pose"]["lowest"] >= -0.03, "height": hlo <= r["height"] <= hhi,
+         "facet": bool(r["style"].get("facet_ok")), "soft": bool(r["style"].get("soft_ok")), "studs_even": bool(r["style"].get("stud_even"))}
+r["gates"] = gates; r["verdict"] = "PASS" if all(gates.values()) else "FAIL"
+r["not_verified"] = ["Roblox Studio import", "stud look in the live preview (use the clean renderer)"]
+if a.compare: r["original"] = report(a.compare)
+print("%s  %s  tris %d/%d  height %.3f  seam %.4f  lowest %.3f (%s)  facet %.3f soft %.2f studCV %.3f" % (
+    r["verdict"], os.path.basename(a.glb), r["tris"], a.budget, r["height"], r["pose"]["max_seam_gap"], r["pose"]["lowest"], r["pose"]["worst_pose"],
+    r["style"]["facet_jitter"] or 0, r["style"]["soft_angle_deg"], r["style"]["stud_scale_cv"] or 0))
+for k, ok in gates.items():
+    if not ok: print("  FAIL gate:", k)
+if a.compare:
+    o = r["original"]; print("  original: tris %d  height %.3f  seam %.4f  lowest %.3f  facet %.3f soft %.2f studCV %.3f" % (
+        o["tris"], o["height"], o["pose"]["max_seam_gap"], o["pose"]["lowest"], o["style"]["facet_jitter"] or 0, o["style"]["soft_angle_deg"], o["style"]["stud_scale_cv"] or 0))
+if a.json: json.dump(r, open(a.json, "w"), indent=1)
+sys.exit(0 if r["verdict"] == "PASS" else 1)
+
+----- END FILE: qa_all.py -----
+
+----- BEGIN FILE: index.html -----
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script></head>
+<body><script type="module">
+import * as THREE from 'three'; import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const q=new URLSearchParams(location.search), S=+q.get('s')||2048, yaw=+(q.get('yaw')??-38), pitch=+(q.get('pitch')??10);
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true}); r.setPixelRatio(1); r.setSize(S,S);
+r.setClearColor(0,0); r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.NoToneMapping; document.body.appendChild(r.domElement);
+const sc=new THREE.Scene();
+sc.add(new THREE.HemisphereLight(0xffffff,0x7a6a80,1.7));
+const k=new THREE.DirectionalLight(0xfff6ee,2.3); k.position.set(-2,4,5); sc.add(k);
+const f=new THREE.DirectionalLight(0xdfe8ff,.55); f.position.set(4,2,2); sc.add(f);
+const rim=new THREE.DirectionalLight(0xffffff,.7); rim.position.set(1,3,-5); sc.add(rim);
+new GLTFLoader().load(q.get('m')||'model.glb',g=>{
+  const m=g.scene; sc.add(m); m.updateMatrixWorld(true);
+  m.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; const mats=Array.isArray(o.material)?o.material:[o.material];
+    mats.forEach((x,i)=>{ if(x.map){x.map.anisotropy=16; x.roughness=Math.max(x.roughness,.85); x.metalness=0;} else { const nb=new THREE.MeshBasicMaterial({vertexColors:true}); if(Array.isArray(o.material)) o.material[i]=nb; else o.material=nb; } }); } });
+  const b=new THREE.Box3().setFromObject(m), c=b.getCenter(new THREE.Vector3()), sz=b.getSize(new THREE.Vector3());
+  const R=sz.length()*.5, fov=24, cam=new THREE.PerspectiveCamera(fov,1,.1,100);
+  const d=R/Math.sin(THREE.MathUtils.degToRad(fov/2))*0.93, a=THREE.MathUtils.degToRad(yaw), p=THREE.MathUtils.degToRad(pitch);
+  cam.position.set(c.x+d*Math.sin(a)*Math.cos(p), c.y+d*Math.sin(p), c.z+d*Math.cos(a)*Math.cos(p)); cam.lookAt(c);
+  r.render(sc,cam); document.title='done';
+},undefined,e=>{document.title='err '+e});
+</script></body></html>
+
+----- END FILE: index.html -----
+
+----- BEGIN FILE: anim.html -----
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script></head>
+<body><script type="module">
+import * as THREE from 'three'; import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const q=new URLSearchParams(location.search), S=+q.get('s')||512, pitch=+(q.get('pitch')??10);
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true}); r.setPixelRatio(1); r.setSize(S,S);
+r.setClearColor(0,0); r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.NoToneMapping; document.body.appendChild(r.domElement);
+const sc=new THREE.Scene();
+sc.add(new THREE.HemisphereLight(0xffffff,0x7a6a80,1.7));
+const k=new THREE.DirectionalLight(0xfff6ee,2.3); k.position.set(-2,4,5); sc.add(k);
+const f=new THREE.DirectionalLight(0xdfe8ff,.55); f.position.set(4,2,2); sc.add(f);
+const rim=new THREE.DirectionalLight(0xffffff,.7); rim.position.set(1,3,-5); sc.add(rim);
+new GLTFLoader().load(q.get('m')||'model.glb',g=>{
+  const m=g.scene; sc.add(m); m.updateMatrixWorld(true);
+  m.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; const mats=Array.isArray(o.material)?o.material:[o.material];
+    mats.forEach((x,i)=>{ if(x.map){x.map.anisotropy=16; x.roughness=Math.max(x.roughness,.85); x.metalness=Math.min(x.metalness,.2);}
+      else { const nb=new THREE.MeshBasicMaterial({vertexColors:true}); if(Array.isArray(o.material)) o.material[i]=nb; else o.material=nb; } }); } });
+  // framing fixed for every frame: rest box grown 1.25x about the ground point (covers Grow), so nothing jumps or clips
+  const b=new THREE.Box3().setFromObject(m), c=b.getCenter(new THREE.Vector3()), sz=b.getSize(new THREE.Vector3());
+  const R=sz.length()*.5*(+q.get('fit')||.92), fov=24, cam=new THREE.PerspectiveCamera(fov,1,.1,100), d=R/Math.sin(THREE.MathUtils.degToRad(fov/2));
+  const aim=new THREE.Vector3(c.x, c.y*1.1, c.z);
+  const mixer=new THREE.AnimationMixer(m), clips={}; g.animations.forEach(a=>clips[a.name]=a); let act=null;
+  window.clipNames=Object.keys(clips); window.clipDur=Object.fromEntries(g.animations.map(a=>[a.name,a.duration]));
+  window.go=(yaw,clip,t)=>{
+    if(clip&&clips[clip]){ if(!act||act.getClip().name!==clip){ mixer.stopAllAction(); act=mixer.clipAction(clips[clip]); act.play(); }
+      act.time=t; mixer.update(0); } else { mixer.stopAllAction(); act=null; m.traverse(o=>{ if(o.isSkinnedMesh) o.skeleton.pose(); }); }
+    const a=THREE.MathUtils.degToRad(yaw), p=THREE.MathUtils.degToRad(pitch);
+    cam.position.set(aim.x+d*Math.sin(a)*Math.cos(p), aim.y+d*Math.sin(p), aim.z+d*Math.cos(a)*Math.cos(p)); cam.lookAt(aim);
+    r.render(sc,cam); return true; };
+  document.title='ready';
+},undefined,e=>{document.title='err '+e});
+</script></body></html>
+
+----- END FILE: anim.html -----
+
+----- BEGIN FILE: animshot.js -----
+// node animshot.js MODEL OUTDIR MODE [size] [frames]   MODE = turntable | <ClipName>[@yaw]
+// writes OUTDIR/f000.png ... transparent frames + OUTDIR/meta.json {fps, frames}
+const {chromium}=require('playwright'), fs=require('fs');
+(async()=>{const [model,outdir,mode,sz='512',nf='36']=process.argv.slice(2); fs.mkdirSync(outdir,{recursive:true});
+const b=await chromium.launch({args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+const p=await b.newPage({viewport:{width:+sz,height:+sz}}); p.on('pageerror',e=>console.log('err',e.message));
+await p.goto(`http://localhost:8765/anim.html?s=${sz}&fit=${mode.startsWith("Grow")?1.2:.92}&m=${encodeURIComponent(model)}`); await p.waitForFunction(()=>document.title,{timeout:120000});
+if((await p.title())!=='ready') throw new Error(await p.title());
+const c=p.locator('canvas'); let frames=[], fps=24;
+if(mode==='turntable'){ const n=+nf; for(let i=0;i<n;i++) frames.push([-50+360*i/n,null,0]); fps=18; }
+else { const [clip,yaw='-50']=mode.split('@'); const dur=await p.evaluate(n=>window.clipDur[n],clip); if(!dur) throw new Error('no clip '+clip+' in '+await p.evaluate(()=>window.clipNames));
+  const n=Math.max(2,Math.round(dur*fps)); for(let i=0;i<n;i++) frames.push([+yaw,clip,dur*i/n]); }
+for(let i=0;i<frames.length;i++){ await p.evaluate(([y,cl,t])=>window.go(y,cl,t),frames[i]);
+  await c.screenshot({path:`${outdir}/f${String(i).padStart(3,'0')}.png`,omitBackground:true}); }
+fs.writeFileSync(`${outdir}/meta.json`,JSON.stringify({fps,frames:frames.length,mode})); console.log('frames',frames.length,'fps',fps); await b.close();})();
+
+----- END FILE: animshot.js -----
+
+----- BEGIN FILE: frames2anim.py -----
+"""python3 frames2anim.py FRAMEDIR OUT_BASENAME [bg_hex]  -> OUT.webp (transparent, animated) + OUT.gif (on bg colour)"""
+import sys, os, json, glob
+from PIL import Image
+d, outb = sys.argv[1], sys.argv[2]; bg = sys.argv[3] if len(sys.argv) > 3 else "#1d1b2e"
+meta = json.load(open(os.path.join(d, "meta.json"))); ms = int(1000/meta["fps"])
+fr = [Image.open(f).convert("RGBA") for f in sorted(glob.glob(os.path.join(d, "f*.png")))]
+fr[0].save(outb + ".webp", save_all=True, append_images=fr[1:], duration=ms, loop=0, lossless=False, quality=90, method=4)
+bgc = tuple(int(bg[i:i+2], 16) for i in (1, 3, 5)); flat = []
+for f in fr:
+    base = Image.new("RGBA", f.size, bgc + (255,)); base.alpha_composite(f); flat.append(base.convert("RGB").quantize(colors=255, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE))
+flat[0].save(outb + ".gif", save_all=True, append_images=flat[1:], duration=ms, loop=0, disposal=2, optimize=False)
+print("wrote", outb + ".webp", os.path.getsize(outb + ".webp"), outb + ".gif", os.path.getsize(outb + ".gif"), "frames", len(fr))
+
+----- END FILE: frames2anim.py -----
+
+----- BEGIN FILE: lineup.py (run in $SCRATCH/render) -----
+from PIL import Image
+ns=['normal','golden','shadow','frost','toxic','rainbow']; tiles=[]
+for n in ns:
+    im=Image.open(f'var/r_{n}.png').convert('RGBA'); im=im.crop(im.getchannel('A').getbbox()); s=int(max(im.size)*1.08)
+    t=Image.new('RGBA',(s,s),(0,0,0,0)); t.paste(im,((s-im.width)//2,(s-im.height)//2),im); tiles.append(t.resize((600,600),Image.LANCZOS))
+out=Image.new('RGBA',(1800,1200),(0,0,0,0))
+for i,t in enumerate(tiles): out.paste(t,((i%3)*600,(i//3)*600),t)
+out.save('var/lineup.png')
+----- END FILE: lineup.py -----
+
+----- BEGIN FILE: anim_strip.py (run in $SCRATCH/render; QA strip of animation frames) -----
+from PIL import Image
+ims=[Image.open(f'fr_turn/f{i:03d}.png') for i in (0,18)]+[Image.open(f'fr_roar/f{i:03d}.png') for i in (26,)]+[Image.open('fr_grow/f%03d.png'%i) for i in (20,)]
+o=Image.new('RGBA',(4*360,360),(29,27,46,255))
+for k,im in enumerate(ims): o.alpha_composite(im.resize((360,360)),(k*360,0))
+o.save('anim_check2.png')
+----- END FILE: anim_strip.py -----

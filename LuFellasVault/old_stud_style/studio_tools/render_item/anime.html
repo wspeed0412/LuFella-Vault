@@ -1,0 +1,27 @@
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:transparent}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script></head>
+<body><script type="module">
+// anime preview: baked toon-ramp colours shown UNLIT (MeshBasic) + the model's own inverted-hull outline mesh
+import * as THREE from 'three'; import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+const q=new URLSearchParams(location.search), W=+q.get('w')||600, H=+q.get('h')||900;
+const r=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true}); r.setPixelRatio(1); r.setSize(W,H);
+r.setClearColor(0,0); r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=THREE.NoToneMapping; document.body.appendChild(r.domElement);
+const sc=new THREE.Scene(); sc.add(new THREE.AmbientLight(0xffffff,2.2)); const k=new THREE.DirectionalLight(0xffffff,1.2); k.position.set(-2,3,4); sc.add(k);
+new GLTFLoader().load(q.get('m')||'anime/anime.glb',g=>{
+  const m=g.scene; sc.add(m); m.updateMatrixWorld(true);
+  m.traverse(o=>{ if(o.isMesh){ o.frustumCulled=false; const x=o.material;
+    if(x.name==='Outline') o.material=new THREE.MeshBasicMaterial({color:x.color, side:THREE.FrontSide});
+    else if(x.name==='Lit') { x.side=THREE.FrontSide; }      // the held sword keeps its lit PBR + emissive material
+    else { x.map.colorSpace=THREE.SRGBColorSpace; o.material=new THREE.MeshBasicMaterial({map:x.map, side:THREE.FrontSide, color:x.name==="SwordToon"?new THREE.Color(1.45,1.45,1.45):0xffffff}); } } });
+  const cy=+(q.get('cy')??2.7), dist=+(q.get('d')??15), fov=+(q.get('fov')??22), tx=+(q.get('cx')??0);
+  const cam=new THREE.PerspectiveCamera(fov,W/H,.1,100);
+  const mixer=new THREE.AnimationMixer(m), clips={}; g.animations.forEach(a=>clips[a.name]=a); let act=null;
+  window.clipDur=Object.fromEntries(g.animations.map(a=>[a.name,a.duration]));
+  window.go=(yaw,pitch,clip,t)=>{
+    if(clip&&clips[clip]){ if(!act||act.getClip().name!==clip){ mixer.stopAllAction(); act=mixer.clipAction(clips[clip]); act.play(); } act.time=t; mixer.update(0); }
+    const a=THREE.MathUtils.degToRad(yaw), p=THREE.MathUtils.degToRad(pitch);
+    cam.position.set(tx+dist*Math.sin(a)*Math.cos(p), cy+dist*Math.sin(p), dist*Math.cos(a)*Math.cos(p)); cam.lookAt(tx,cy,0);
+    r.render(sc,cam); return true; };
+  document.title='ready';
+},undefined,e=>{document.title='err '+e});
+</script></body></html>

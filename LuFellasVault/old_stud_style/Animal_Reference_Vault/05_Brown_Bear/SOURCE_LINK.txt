@@ -1,0 +1,6 @@
+Animal photo source
+https://commons.wikimedia.org/wiki/Category:Ursus_arctos
+
+Save selected reference photos in this folder.
+Recommended: face close-ups + full-body front/side/rear views.
+Check the individual file's license and attribution before reuse.

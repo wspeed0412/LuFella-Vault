@@ -1,0 +1,34 @@
+<!DOCTYPE html><html><head><style>html,body{margin:0;background:#03051a}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script></head>
+<body><script type="module">
+import * as THREE from 'three'; import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js'; import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js'; import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+const q=new URLSearchParams(location.search), W=+q.get('w')||360, H=+q.get('h')||580, rot=+(q.get('rot')||0), T=+(q.get('t')||0), fx=q.get('fx')!=='0';
+const r=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true}); r.setPixelRatio(1); r.setSize(W,H);
+r.outputColorSpace=THREE.SRGBColorSpace; r.toneMapping=q.get('tm')==='aces'?THREE.ACESFilmicToneMapping:THREE.LinearToneMapping; r.toneMappingExposure=+(q.get('ex')||.75); document.body.appendChild(r.domElement);
+const sc=new THREE.Scene(); sc.background=new THREE.Color(0x010210);
+const pm=new THREE.PMREMGenerator(r); sc.environment=pm.fromScene(new RoomEnvironment(),.04).texture; sc.environmentIntensity=.35;
+sc.add(new THREE.AmbientLight(0x5a8cff,.35)); const k=new THREE.DirectionalLight(0xe8f4ff,2.2); k.position.set(-2,4,6); sc.add(k);
+const b=new THREE.DirectionalLight(0x6aa8ff,.7); b.position.set(3,1,-4); sc.add(b);
+const cam=new THREE.PerspectiveCamera(22,W/H,.1,100); cam.position.set(0,2.0,13.6); cam.lookAt(0,2.05,0);
+const comp=new EffectComposer(r); comp.addPass(new RenderPass(sc,cam));
+comp.addPass(new UnrealBloomPass(new THREE.Vector2(W,H),+(q.get('bs')||.62),.25,+(q.get('bt')||.7))); comp.addPass(new OutputPass());
+const tl=new THREE.TextureLoader(), tex={snow:tl.load('sword/snowflake.png'),spark:tl.load('sword/sparkle.png'),puff:tl.load('sword/frost_puff.png')};
+for(const t of Object.values(tex)) t.colorSpace=THREE.SRGBColorSpace;
+// deterministic particles (same seed every frame): puffs + snowflakes + sparkles around the blade, drifting up
+let seed=7; const rnd=()=>((seed=(seed*16807)%2147483647)/2147483647);
+const parts=[]; for(let i=0;i<110;i++){ const u=rnd(), kind=u<.55?'puff':u<.8?'snow':'spark';
+  parts.push({kind,born:rnd()*4,life:kind==='spark'?.35+rnd()*.3:1.1+rnd()*1.2,x:(rnd()-.5)*(kind==='spark'?.45:.85),y:1.25+rnd()*2.75,z:(rnd()-.5)*.4,
+    sz:kind==='puff'?.2+rnd()*.28:kind==='snow'?.26+rnd()*.16:.4+rnd()*.6,vx:(rnd()-.5)*.25,vy:.12+rnd()*.25,rs:(rnd()-.5)*2,r0:rnd()*6});}
+const sprites=parts.map(p=>{ const m=new THREE.SpriteMaterial({map:tex[p.kind],transparent:true,depthWrite:false,
+  blending:THREE.AdditiveBlending,color:p.kind==='puff'?0x9cc6ff:p.kind==='snow'?0xdfefff:0xffffff}); const s=new THREE.Sprite(m); if(fx) sc.add(s); return s;});
+function place(t){ parts.forEach((p,i)=>{ const s=sprites[i]; let a=((t-p.born)%4+4)%4; const on=a<p.life, f=a/p.life;
+  s.visible=on; if(!on) return; s.position.set(p.x+p.vx*a,p.y+p.vy*a,p.z+.3); const fade=p.kind==='spark'?Math.sin(Math.PI*f):Math.min(1,f*5)*(1-f);
+  s.material.opacity=(p.kind==='puff'?.38:p.kind==='snow'?.9:1)*fade; s.material.rotation=p.r0+p.rs*a; const k=p.kind==='spark'?Math.sin(Math.PI*f):1; s.scale.setScalar(p.sz*(.6+.4*k));});}
+new GLTFLoader().load(q.get('m')||'sword/ice_sword.glb',g=>{ const m=g.scene; m.rotation.y=rot*Math.PI/180; m.rotation.z=(+q.get('tilt')||0)*Math.PI/180; sc.add(m);
+  m.traverse(o=>{ if(o.isMesh){ const ms=Array.isArray(o.material)?o.material:[o.material]; ms.forEach(x=>{ if(x.map){x.map.magFilter=THREE.NearestFilter;}
+    if(x.name==='Ice'){ x.emissiveIntensity=+(q.get('em')||1); x.envMapIntensity=+(q.get('env')||.22); }}); }});
+  place(T); comp.render(); document.title='ok'; });
+</script></body></html>

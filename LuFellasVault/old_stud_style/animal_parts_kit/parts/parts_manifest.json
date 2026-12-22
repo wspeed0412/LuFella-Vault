@@ -1,0 +1,242 @@
+{
+ "horn_ram": {
+  "attach_bone": "Head",
+  "triangles": 640,
+  "paired": true,
+  "note": "coiling ram horn, ~0.8 turn"
+ },
+ "horn_bull": {
+  "attach_bone": "Head",
+  "triangles": 448,
+  "paired": true,
+  "note": "out then up"
+ },
+ "horn_goat": {
+  "attach_bone": "Head",
+  "triangles": 512,
+  "paired": true,
+  "note": "back-swept scimitar with ridges"
+ },
+ "horn_antelope": {
+  "attach_bone": "Head",
+  "triangles": 512,
+  "paired": true,
+  "note": "long lyre/S curve, ridged"
+ },
+ "horn_devil": {
+  "attach_bone": "Head",
+  "triangles": 192,
+  "paired": true,
+  "note": "small imp horn"
+ },
+ "horn_ossicone": {
+  "attach_bone": "Head",
+  "triangles": 224,
+  "paired": true,
+  "note": "giraffe nub with knob"
+ },
+ "horn_rhino": {
+  "attach_bone": "Head",
+  "triangles": 144,
+  "paired": false,
+  "note": "single nose horn (centered)"
+ },
+ "horn_unicorn": {
+  "attach_bone": "Head",
+  "triangles": 360,
+  "paired": false,
+  "note": "single spiral horn (centered)"
+ },
+ "horn_tusk": {
+  "attach_bone": "Head",
+  "triangles": 320,
+  "paired": true,
+  "note": "curved tusk, points down then forward-up"
+ },
+ "antlers": {
+  "attach_bone": "Head",
+  "triangles": 768,
+  "paired": true,
+  "note": "main beam + 3 tines"
+ },
+ "ear_pointy": {
+  "attach_bone": "Head",
+  "triangles": 120,
+  "paired": true,
+  "note": "cat/fox ear"
+ },
+ "ear_round": {
+  "attach_bone": "Head",
+  "triangles": 128,
+  "paired": true,
+  "note": "bear/mouse disc ear"
+ },
+ "ear_long": {
+  "attach_bone": "Head",
+  "triangles": 160,
+  "paired": true,
+  "note": "bunny ear"
+ },
+ "ear_floppy": {
+  "attach_bone": "Head",
+  "triangles": 288,
+  "paired": true,
+  "note": "dog ear, hangs down"
+ },
+ "tail_fluffy": {
+  "attach_bone": "Tail",
+  "triangles": 144,
+  "paired": false,
+  "note": "fox brush"
+ },
+ "tail_chain": {
+  "attach_bone": "Tail1..Tail5",
+  "triangles": 154,
+  "paired": false,
+  "note": "long tapered tail; joints = suggested bone positions",
+  "joints": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.073,
+    -0.473
+   ],
+   [
+    0.0,
+    0.259,
+    -0.915
+   ],
+   [
+    0.0,
+    0.487,
+    -1.337
+   ],
+   [
+    0.0,
+    0.673,
+    -1.779
+   ]
+  ]
+ },
+ "tail_fluke": {
+  "attach_bone": "Tail",
+  "triangles": 176,
+  "paired": false,
+  "note": "whale/fish tail"
+ },
+ "tail_curl": {
+  "attach_bone": "Tail",
+  "triangles": 192,
+  "paired": false,
+  "note": "pig curly tail"
+ },
+ "snout_dog": {
+  "attach_bone": "Head",
+  "triangles": 116,
+  "paired": false,
+  "note": "muzzle + nose ball"
+ },
+ "snout_pig": {
+  "attach_bone": "Head",
+  "triangles": 112,
+  "paired": false,
+  "note": "flat snout + nostril bumps"
+ },
+ "beak_bird": {
+  "attach_bone": "Head",
+  "triangles": 132,
+  "paired": false,
+  "note": "upper + lower beak"
+ },
+ "paw_round": {
+  "attach_bone": "Foot",
+  "triangles": 136,
+  "paired": false,
+  "note": "cat/dog paw with 3 toe bumps"
+ },
+ "paw_claw": {
+  "attach_bone": "Foot",
+  "triangles": 240,
+  "paired": false,
+  "note": "bird/dino 3-toe + back toe"
+ },
+ "hoof": {
+  "attach_bone": "Foot",
+  "triangles": 48,
+  "paired": false,
+  "note": "flat-bottom hoof; origin at top"
+ },
+ "wing_feather": {
+  "attach_bone": "Wing",
+  "triangles": 600,
+  "paired": true,
+  "note": "arm + 5 feather blades"
+ },
+ "fin_dorsal": {
+  "attach_bone": "Body",
+  "triangles": 84,
+  "paired": false,
+  "note": "shark/dolphin back fin (centered)"
+ },
+ "mane_crest": {
+  "attach_bone": "Head/Neck",
+  "triangles": 200,
+  "paired": false,
+  "note": "row of 5 spikes along -Z (centered)"
+ },
+ "horn_swoop": {
+  "attach_bone": "Head",
+  "triangles": 512,
+  "paired": true,
+  "note": "thick swept horn: out and slightly up, tip flicks upward (creature reference)"
+ },
+ "brow_ridge": {
+  "attach_bone": "Head",
+  "triangles": 372,
+  "paired": true,
+  "note": "heavy angry brow over the eye (inner end low, outer end high) + round brow nub; pair spread = eye spacing"
+ },
+ "brow_gem": {
+  "attach_bone": "Head",
+  "triangles": 24,
+  "paired": false,
+  "note": "red faceted crystal for the forehead (centered, flat-shaded, tilted back 12 deg); base sinks into the skull"
+ },
+ "tail_hook": {
+  "attach_bone": "Tail1..Tail5",
+  "triangles": 476,
+  "paired": false,
+  "note": "thick tail runs back, rises and hooks over forward (~210 deg) ending in a cream barb (node tail_hook_barb, own material)",
+  "joints": [
+   [
+    0.0,
+    0.0,
+    0.0
+   ],
+   [
+    0.0,
+    0.289,
+    -0.924
+   ],
+   [
+    0.0,
+    1.053,
+    -1.502
+   ],
+   [
+    0.0,
+    1.99,
+    -1.354
+   ],
+   [
+    0.0,
+    2.394,
+    -0.279
+   ]
+  ]
+ }
+}

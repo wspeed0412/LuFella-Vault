@@ -1,0 +1,83 @@
+# CHARACTER REFERENCE SHEET GENERATOR
+
+Create a professional multi-angle character reference sheet using the specifications below.
+
+## 1. CHARACTER DESIGN
+- **Animal / Species:** {ANIMAL}
+- **Character Name:** {NAME}
+- **Theme:** {THEME}
+- **Main Colors:** {COLORS}
+- **Eye Color:** {EYE_COLOR}
+- **Special Features:** {FEATURES}
+- **Accessories / Armor:** {ACCESSORIES}
+- **Personality:** {PERSONALITY}
+
+## 2. ART STYLE (IMPORTANT)
+Use a chunky, pixelated, studded toy-block aesthetic.
+
+- Visible small raised circular studs across the entire character.
+- LEGO-like stud texture, but original character geometry.
+- Pixelated shading and slightly rough pixel-art edges.
+- Thick, bold black outlines.
+- Chunky geometric body parts.
+- Layered armor, scales, fur, or feathers made from individual block-like pieces.
+- Strong contrasting colors.
+- Clear, readable silhouettes.
+- Game-ready stylized appearance.
+- No realistic photography or smooth plastic rendering.
+
+The raised studs must be clearly visible, not just a dotted texture.
+
+## 3. REFERENCE SHEET LAYOUT
+
+**TOP ROW — MODEL VIEWS**
+1. Front view
+2. Left side view
+3. Back view
+4. Right side / three-quarter view
+5. Large head close-up
+
+**MIDDLE ROW — DETAILS**
+1. Neutral expression
+2. Angry expression
+3. Roaring expression
+4. Happy expression
+5. Sleeping expression
+6. Color palette with HEX codes
+7. Individual design details
+
+**BOTTOM ROW — ACTION POSES**
+1. Standing
+2. Running
+3. Jumping
+4. Sitting or crouching
+5. Unique character-specific pose
+
+## 4. DESIGN CONSISTENCY
+- Every view must depict the exact same character.
+- Keep proportions, colors, facial features, and accessories consistent.
+- Make every body part easy to identify.
+- Keep the model readable from every angle.
+- Do not add unnecessary background objects.
+- Use a clean white background.
+- Separate each section using thin black divider lines.
+- Add small, readable section labels.
+
+## 5. OUTPUT QUALITY
+- High-resolution reference sheet.
+- Clean spacing and organized composition.
+- Strong outlines and detailed stud texture.
+- Professional game character concept art.
+- Designed as a modeling reference for Blender or Roblox Studio.
+
+## 6. IMPORTANT RESTRICTIONS
+- No photorealism.
+- No smooth, generic 3D characters.
+- No missing studs.
+- No inconsistent character designs.
+- No extra characters.
+- No unnecessary scenery.
+- No watermarks.
+- No cropped body parts in the main reference views.
+
+**FINAL GOAL:** Create a unique, recognizable game creature with a consistent studded pixel-art appearance that can be recreated as a 3D model.

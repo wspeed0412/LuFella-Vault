@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>__TITLE__</title>
+<meta name="claude:search" content="Interactive 3D preview of a low-poly stud-style Roblox pet. Orbit the model, play its Idle, Move, Grow and Fly animations, and toggle wireframe or skeleton. Looks like a Roblox pet viewer.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E__EMOJI__%3C/text%3E%3C/svg%3E">
+<style>
+:root{--bg:#e8eef5;--panel:#ffffff;--ink:#1c2430;--mute:#5a6678;--acc:#6a5cf0;--line:#cfd8e3;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10151d;--panel:#1a212c;--ink:#e8edf5;--mute:#9aa7ba;--acc:#9a8dff;--line:#2b3544}}
+:root[data-theme="dark"]{--bg:#10151d;--panel:#1a212c;--ink:#e8edf5;--mute:#9aa7ba;--acc:#9a8dff;--line:#2b3544}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px}
+h1{font-size:16px;margin:0}
+#stage{position:relative;flex:1;min-height:0}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#stats{position:absolute;left:10px;top:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:12px;color:var(--mute)}
+#ui{background:var(--panel);border-top:1px solid var(--line);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:6px 12px;cursor:pointer}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+label{display:flex;align-items:center;gap:6px;color:var(--mute)}
+input[type=range]{accent-color:var(--acc)}
+#msg{color:var(--mute);font-size:12px}
+</style>
+</head>
+<body>
+<header><h1>__TITLE__</h1><button id="theme">Theme</button></header>
+<div id="stage"><canvas id="c"></canvas><div id="stats">loading…</div></div>
+<div id="ui">
+  <div class="row" id="clips"></div>
+  <div class="row">
+    <label>Speed <input id="speed" type="range" min="0.2" max="2" step="0.05" value="1"></label>
+    <button id="wire">Wireframe</button><button id="skel">Skeleton</button><button id="rot" class="on">Auto-rotate</button><button id="reset">Reset camera</button>
+  </div>
+  <div id="msg"></div>
+</div>
+<script id="glb" type="application/octet-stream">__GLB_B64__</script>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+const $=id=>document.getElementById(id);
+const canvas=$('c'),stage=$('stage'),root=document.documentElement;
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+const scene=new THREE.Scene();
+const camera=new THREE.PerspectiveCamera(40,1,0.01,100);
+const controls=new OrbitControls(camera,canvas);
+controls.enableDamping=true;controls.autoRotate=true;controls.autoRotateSpeed=1.2;
+scene.add(new THREE.HemisphereLight(0xffffff,0x8a93a6,1.6));
+const sun=new THREE.DirectionalLight(0xffffff,2.0);sun.position.set(3,6,4);scene.add(sun);
+const ground=new THREE.Mesh(new THREE.CircleGeometry(1,64),new THREE.MeshStandardMaterial({color:0x8fd98f,roughness:1}));
+ground.rotation.x=-Math.PI/2;scene.add(ground);
+function theme(dark){root.dataset.theme=dark?'dark':'light';scene.background=new THREE.Color(dark?0x10151d:0xcfe6ff);ground.material.color.set(dark?0x3c6b45:0x8fd98f)}
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick=()=>theme(root.dataset.theme!=='dark');
+function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+let mixer,model,actions={},current=null,prevLoop=null,skel=null,home=null;
+const clock=new THREE.Clock();
+function play(name){
+  const a=actions[name];if(!a)return;const once=/grow/i.test(name);
+  if(current&&current!==a)current.fadeOut(0.25);
+  a.reset();a.enabled=true;a.setEffectiveWeight(1);a.fadeIn(0.25);
+  a.setLoop(once?THREE.LoopOnce:THREE.LoopRepeat,once?1:Infinity);a.clampWhenFinished=once;a.play();
+  if(!once)prevLoop=name;current=a;
+  document.querySelectorAll('#clips button').forEach(b=>b.classList.toggle('on',b.dataset.n===name));
+}
+function b64ToBuf(s){const bin=atob(s.trim());const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u.buffer}
+new GLTFLoader().parse(b64ToBuf($('glb').textContent),'',gltf=>{
+  model=gltf.scene;scene.add(model);
+  const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3()),ctr=box.getCenter(new THREE.Vector3());
+  const R=Math.max(size.x,size.z)*0.9;ground.scale.setScalar(R);ground.position.y=box.min.y-0.002;
+  const d=Math.max(size.x,size.y,size.z)*2.1;
+  home={pos:new THREE.Vector3(ctr.x+d*0.6,ctr.y+d*0.25,ctr.z+d*0.8),tgt:ctr.clone()};
+  camera.position.copy(home.pos);controls.target.copy(home.tgt);controls.update();
+  let tris=0,bones=0;
+  model.traverse(o=>{if(o.isMesh){const g=o.geometry;tris+=(g.index?g.index.count:g.attributes.position.count)/3;if(o.isSkinnedMesh)bones=Math.max(bones,o.skeleton.bones.length)}});
+  mixer=new THREE.AnimationMixer(model);
+  const box_=$('clips');
+  for(const c of gltf.animations){actions[c.name]=mixer.clipAction(c);
+    const b=document.createElement('button');b.textContent=c.name;b.dataset.n=c.name;b.onclick=()=>play(c.name);box_.appendChild(b)}
+  mixer.addEventListener('finished',()=>{if(prevLoop)play(prevLoop)});
+  const first=gltf.animations.find(c=>/idle/i.test(c.name))||gltf.animations[0];
+  if(first)play(first.name);else $('msg').textContent='No animation clips found in this GLB.';
+  $('stats').textContent=Math.round(tris).toLocaleString()+' triangles · '+bones+' bones · '+gltf.animations.length+' clips';
+  skel=new THREE.SkeletonHelper(model);skel.visible=false;scene.add(skel);
+},err=>{$('msg').textContent='Could not read the GLB: '+(err&&err.message||err)});
+$('speed').oninput=e=>{if(mixer)mixer.timeScale=+e.target.value};
+$('wire').onclick=e=>{const on=e.target.classList.toggle('on');model&&model.traverse(o=>{if(o.isMesh)[].concat(o.material).forEach(m=>m.wireframe=on)})};
+$('skel').onclick=e=>{const on=e.target.classList.toggle('on');if(skel)skel.visible=on};
+$('rot').onclick=e=>{controls.autoRotate=e.target.classList.toggle('on')};
+$('reset').onclick=()=>{if(home){camera.position.copy(home.pos);controls.target.copy(home.tgt);controls.update()}};
+renderer.setAnimationLoop(()=>{if(mixer)mixer.update(clock.getDelta());controls.update();renderer.render(scene,camera)});
+</script>
+</body>
+</html>
